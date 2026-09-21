@@ -18,6 +18,11 @@ const Provider = sequelize.define('Provider',{
     direction : {
         type: DataTypes.STRING,
         allowNull: false
+    },
+    deleted : {
+        type : DataTypes.BOOLEAN,
+        defaultValue : 0,
+        allowNull : false
     }
 
 },{allowNull: false, timestamps: false});
@@ -29,12 +34,14 @@ class providerModel{
             const page = parseInt(query.page) || 1;
             const itemsPerPage = parseInt(query.itemsPerPage) || 10;
             const search = query.search || '';
-            const whereCondition = search? {
-          [Op.or]: [
-            { name: { [Op.like]: `%${search}%` } },
-          ]
-        }
-      : {};
+
+            const whereCondition = {}
+            if(search){
+
+                whereCondition.name =  { [Op.like]: `%${search}%` } 
+            }
+            whereCondition.deleted = 0
+      
             const offset = (page - 1) * itemsPerPage;
 
               const result = await  Provider.findAndCountAll({
@@ -73,7 +80,7 @@ class providerModel{
     }
     static async deletProvider(providerId){
         try{
-            const result = await Provider.destroy({where: {providerId}});
+            const result = await Provider.update({deleted:1}, {where: {providerId}});
             return result;
         }catch(error){
             throw error;

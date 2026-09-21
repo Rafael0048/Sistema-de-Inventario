@@ -21,6 +21,11 @@ const Client = sequelize.define('Client',{
     identification : {
         type: DataTypes.STRING,
         allowNull: false
+    },
+    deleted : {
+        type : DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
     }
 },{allowNull: false, timestamps: false});
 
@@ -31,12 +36,12 @@ class clientsModel{
             const page = parseInt(query.page) || 1;
             const itemsPerPage = parseInt(query.itemsPerPage) || 10;
             const search = query.search || '';
-            const whereCondition = search? {
-          [Op.or]: [
-            { name: { [Op.like]: `%${search}%` } },
-          ]
-        }
-      : {};
+            const whereCondition = {}
+            if(search){
+                whereCondition.name = {[Op.like]: `%${search}%`}
+            }
+        
+            whereCondition.deleted = 0
             const offset = (page - 1) * itemsPerPage;
 
               const result = await  Client.findAndCountAll({
@@ -56,23 +61,27 @@ class clientsModel{
             const result = await Client.create(clientData);
             return result;
         }catch(error){
+            
             throw error;
         }
     }
         
      static async updateClient(clientId, clientData){
         try{
+            console.log(clientData)
             const result = await Client.update(clientData, {where: {clientId}});
             return result;
         }catch(error){
+            
             throw error;
         }
     }
     static async deleteClient(clientId){
         try{
-            const result = await Client.destroy({where: {clientId}});
+            const result = await Client.update({deleted:1},{where: {clientId}});
             return result;
         }catch(error){
+            console.log(error)
             throw error;
         }
      }

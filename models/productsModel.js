@@ -22,6 +22,11 @@ const Product = sequelize.define('Product', {
   length: {
     type: DataTypes.STRING,
     allowNull: false 
+  },
+  deleted: {
+    type : DataTypes.BOOLEAN,
+    defaultValue: 0,
+    allowNull: false
   }
 }, { timestamps: false });
 
@@ -38,7 +43,8 @@ const Lot = sequelize.define('Lot', {
   status: { type: DataTypes.STRING },
   providerId : {
     type: DataTypes.INTEGER, allowNull: false,
-  }
+  },
+  deleted : {type: DataTypes.BOOLEAN, defaultValue:0,allowNull:false}
 }, { timestamps: false, tableName: 'lot' });
 
 const LotMovement = sequelize.define('LotMovement', {
@@ -84,13 +90,21 @@ class productsModels {
       const page = parseInt(query.page) || 1;
       const itemsPerPage = parseInt(query.itemsPerPage) || 10;
       const search = query.search || '';
-      const whereCondition = search ? {
-        [Op.or]: [
-          { name: { [Op.like]: `%${search}%` } }
-        ]
-      } : {};
+      const whereCondition = {}
+      if(search){
+                whereCondition.name = {[Op.like]: `%${search}%`}
+            }
+      whereCondition.deleted = 0
+        
+    
       const noZeroStock = query.noZeroStock
-      const whereLot = noZeroStock ? { actualQuantity: { [Op.gt]: 0 } } : {};      
+      let whereLot = {};
+      let isRequired = false;
+      if(noZeroStock){
+        isRequired = true;
+        whereLot = noZeroStock ? { actualQuantity: { [Op.gt]: 0 } } : {};      
+      }
+      whereLot.deleted = 0
       const offset = (page - 1) * itemsPerPage;
       const result = await Product.findAndCountAll({
         where: whereCondition,
@@ -104,6 +118,7 @@ class productsModels {
             as: 'provider',
             attributes: ['name']
           }],
+          required: isRequired,
           where : whereLot
         }],
         order: [['productId', 'DESC']] 
@@ -117,13 +132,16 @@ class productsModels {
   static async getLot(productId) {
     try {
       const { Provider } = sequelize.models;
+      const whereCondition = {}
+      whereCondition.productId = productId
+      whereCondition.deleted = 0
       const result = await Lot.findAll({
         include: [{
             model: Provider,
             as: 'provider',
             attributes: ['name']
           }],
-        where: { productId }
+        where: whereCondition
       });
       return result;
     } catch (error) {
@@ -194,7 +212,7 @@ class productsModels {
 
   static async deleteProduct(productId) {
     try {
-      const result = await Product.destroy({ where: { productId } });
+      const result = await Product.update({deleted:1}, { where: { productId } });
       return result;
     } catch (error) {
       throw error;
@@ -233,9 +251,19 @@ class productsModels {
     }
   }
 
-  static async deleteStock(lotId) {
+  static async deleteStock(lotId,userId) {
     try {
-      const result = await Lot.destroy({ where: { lotId } });
+      const lot = await Lot.findByPk(lotId);
+      const result = await Lot.update({deleted:1}, { where: { lotId } });
+      const movementType = 'AJUSTE NEGATIVO';
+      await LotMovement.create({
+        lotId: lotId,
+        movementType: movementType,
+        quantity: -(lot.actualQuantity),
+        motive: 'Eliminación del lote',
+        userId: userId,
+        timeStamp: new Date()
+      });
       return result;
     } catch (error) {
       throw error;
@@ -281,7 +309,7 @@ class productsModels {
 
   
 
-  const productWhere = product ? { name: { [Op.like]: `%${product}%` } } : undefined;
+  const productWhere = product ? { name: { [Op.like]: `%${product}%` },deleted:0 } : undefined;
   const userWhere = user ? {userName : { [Op.like]: `%${user}%`}}: undefined
   const offset = (page - 1) * itemsPerPage;
 

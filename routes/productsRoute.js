@@ -82,9 +82,10 @@ router.put('/stock/:lotId', async function(req, res){
 
 router.delete('/stock/:lotId', async function(req, res){
     try{
-        await productsController.deleteStock(req.params.lotId);
+        await productsController.deleteStock(req.body.lotId, req.body.userId);
         res.send({message: 'Stock eliminado correctamente'});
     } catch (error) {
+        console.log(error)
         res.status(500).send({message: 'Error eliminando el stock', error: error.message});
     }
 });

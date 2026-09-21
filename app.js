@@ -12,6 +12,7 @@ let clientsRouter = require('./routes/clientsRoute');
 let salesRouter = require('./routes/salesRoute')
 let providerRouter = require('./routes/providerRoute')
 let purchaseRouter = require('./routes/purchaseRoute')
+let dashboardRouter = require('./routes/dashboardRoute')
 const authRoute = require('./routes/verificationToken')
 var app = express();
 
@@ -31,6 +32,7 @@ app.use('/clientes', clientsRouter);
 app.use('/compras', purchaseRouter);
 app.use('/ventas',salesRouter)
 app.use('/proveedores', providerRouter)
+app.use('/dashboard', dashboardRouter)
 // catch 404 and forward to error handler
 app.use(function(req, res, next) {
   next(createError(404));

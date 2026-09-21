@@ -25,6 +25,11 @@ const User = sequelize.define('User', {
     type : DataTypes.STRING,
     allowNull: false,
 
+  },
+  deleted : {
+    type : DataTypes.BOOLEAN,
+    defaultValue : 0,
+    allowNull: false
   }
 },{allowNull: false, timestamps: false});
 
@@ -80,11 +85,13 @@ class userModel {
       const itemsPerPage = parseInt(query.itemsPerPage) || 10;
       const search = query.search || "";
       const offset = (page - 1) * itemsPerPage;
-      const whereCondition = search
-        ? {
-            [Op.or]: [{ name: { [Op.like]: `%${search}%` } }],
-          }
-        : {};
+
+      const whereCondition = {}
+      if(search){
+        whereCondition.name = { [Op.like]: `%${search}%` }
+      } 
+       
+      whereCondition.deleted  = 0
       let result = await User.findAndCountAll({
         where: whereCondition,
         limit: itemsPerPage,
@@ -98,7 +105,7 @@ class userModel {
   }
   static async deleteUser(userId){
           try{
-              const result = await User.destroy({where: {userId}});
+              const result = await User.update({deleted : 1 }, {where: {userId}});
               return result;
           }catch(error){
               throw error;

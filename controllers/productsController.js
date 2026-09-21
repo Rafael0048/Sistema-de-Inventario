@@ -64,9 +64,9 @@ class productsController {
     }
   }
 
-  static async deleteStock(lotId) {
+  static async deleteStock(lotId, userId) {
     try {
-      const result = await productsModels.deleteStock(lotId);
+      const result = await productsModels.deleteStock(lotId, userId);
       return result;
     } catch (error) {
       throw error;
