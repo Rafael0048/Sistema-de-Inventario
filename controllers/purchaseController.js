@@ -1,3 +1,4 @@
+const { withContext } = require('../utils/httpResponses.js');
 const {purchaseModel} = require('../models/purchaseModel.js');
 class purchaseController {
     static async getPurchases(query) {
@@ -5,7 +6,7 @@ class purchaseController {
             const purchases = await purchaseModel.getPurchases(query);
             return purchases;
         } catch (error) {
-            throw new Error('Error al obtener compras: ' + error.message);
+            throw withContext('Error al obtener compras', error);
         }
      }  
      static async createPurchase(purchaseData) {
@@ -13,7 +14,7 @@ class purchaseController {
             const purchase = await purchaseModel.createPurchase(purchaseData);
             return purchase;
         } catch (error) {
-            throw new Error('Error al crear compra: ' + error.message);
+            throw withContext('Error al crear compra', error);
         }
      }
      static async updatePurchase(purchaseId, purchaseData) {
@@ -21,15 +22,15 @@ class purchaseController {
             const purchase = await purchaseModel.updatePurchase(purchaseId, purchaseData);
             return purchase;
         } catch (error) {
-            throw new Error('Error al actualizar compra: ' + error.message);
+            throw withContext('Error al actualizar compra', error);
         }
      }
-     static async deletePurchase(purchaseId) {
+     static async deletePurchase(purchaseId, userId) {
         try {
-            const purchase = await purchaseModel.deletePurchase(purchaseId);
+            const purchase = await purchaseModel.deletePurchase(purchaseId, userId);
             return purchase;
         } catch (error) {
-            throw new Error('Error al eliminar compra: ' + error.message);
+            throw withContext('Error al deshacer compra', error);
         }
      }
      static async createProviderPayment(paymentData) {
@@ -37,7 +38,7 @@ class purchaseController {
             const payment = await purchaseModel.createProviderPayment(paymentData);
             return payment;
         } catch (error) {
-            throw new Error('Error al crear pago: ' + error.message);
+            throw withContext('Error al crear pago', error);
         }
      }
      static async updateProviderPayment(paymentId, paymentData) {
@@ -45,7 +46,7 @@ class purchaseController {
             const payment = await purchaseModel.updateProviderPayment(paymentId, paymentData);
             return payment;
         } catch (error) {
-            throw new Error('Error al actualizar pago: ' + error.message);
+            throw withContext('Error al actualizar pago', error);
         }
      }
 }

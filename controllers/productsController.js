@@ -83,15 +83,6 @@ class productsController {
     }
   }
 
-  static async createMovement(movementData) {
-    try {
-      const result = await productsModels.createMovement(movementData);
-      return result;
-    } catch (error) {
-      throw error;
-    }
-  }
-
   static async adjustStock(lotId, adjustData) {
     try {
       const result = await productsModels.adjustStock(lotId, adjustData);

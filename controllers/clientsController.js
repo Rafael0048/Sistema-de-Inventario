@@ -1,3 +1,4 @@
+const { withContext } = require('../utils/httpResponses.js');
 const {clientsModel} = require('../models/clientsModel.js');
 class clientsController {
     static async getClients(clientId, query) {
@@ -5,7 +6,7 @@ class clientsController {
             const clients = await clientsModel.getClients(clientId, query);
             return clients;
         } catch (error) {
-            throw new Error('Error al obtener clientes: ' + error.message);
+            throw withContext('Error al obtener clientes', error);
         }
      }
      static async createClient(clientData) {
@@ -13,7 +14,7 @@ class clientsController {
             const client = await clientsModel.createClient(clientData);
             return client;
         } catch (error) {
-            throw new Error('Error al crear cliente: ' + error.message);
+            throw withContext('Error al crear cliente', error);
         }
      }
      static async updateClient(clientId, clientData) {
@@ -21,7 +22,7 @@ class clientsController {
             const client = await clientsModel.updateClient(clientId, clientData);
             return client;
         } catch (error) {
-            throw new Error('Error al actualizar cliente: ' + error.message);
+            throw withContext('Error al actualizar cliente', error);
         }
      }
      static async deleteClient(clientId) {
@@ -29,7 +30,7 @@ class clientsController {
             const client = await clientsModel.deleteClient(clientId);
             return client;
         } catch (error) {
-            throw new Error('Error al eliminar cliente: ' + error.message);
+            throw withContext('Error al eliminar cliente', error);
         }
      }
 }

@@ -1,3 +1,4 @@
+const { withContext } = require('../utils/httpResponses.js');
 const {salesModel} = require('../models/salesModel.js');
 class salesController {
     static async getSales(saleId, query) {
@@ -5,7 +6,14 @@ class salesController {
             const sales = await salesModel.getSales(saleId, query);
             return sales;
         } catch (error) {
-            throw new Error('Error al obtener ventas: ' + error.message);
+            throw withContext('Error al obtener ventas', error);
+        }
+     }
+     static async getReceipt(saleId) {
+        try {
+            return await salesModel.getReceipt(saleId);
+        } catch (error) {
+            throw withContext('Error al obtener el recibo', error);
         }
      }
      static async createSale(saleData) {
@@ -13,7 +21,7 @@ class salesController {
             const sale = await salesModel.createSale(saleData);
             return sale;
         } catch (error) {
-            throw new Error('Error al crear venta: ' + error.message);
+            throw withContext('Error al crear venta', error);
         }
      }
      static async updateSale(saleId, saleData) {
@@ -21,15 +29,23 @@ class salesController {
             const sale = await salesModel.updateSale(saleId, saleData);
             return sale;
         } catch (error) {
-            throw new Error('Error al actualizar venta: ' + error.message);
+            throw withContext('Error al actualizar venta', error);
         }
      }
-     static async deleteSale(saleId) {
+     static async deleteSale(saleId, userId) {
         try {
-            const sale = await salesModel.deleteSale(saleId);
+            const sale = await salesModel.deleteSale(saleId, userId);
             return sale;
         } catch (error) {
-            throw new Error('Error al eliminar venta: ' + error.message);
+            throw withContext('Error al deshacer venta', error);
+        }
+     }
+     static async undoSale(saleId, userId) {
+        try {
+            const sale = await salesModel.deleteSale(saleId, userId);
+            return sale;
+        } catch (error) {
+            throw withContext('Error al deshacer venta', error);
         }
      }
      static async createPayment(paymentData) {
@@ -37,7 +53,7 @@ class salesController {
             const payment = await salesModel.createPayment(paymentData);
             return payment;
         } catch (error) {
-            throw new Error('Error al crear pago: ' + error.message);
+            throw withContext('Error al crear pago', error);
         }
      }
      static async updatePayment(paymentId, paymentData) {
@@ -45,7 +61,7 @@ class salesController {
             const payment = await salesModel.updatePayment(paymentId, paymentData);
             return payment;
         } catch (error) {
-            throw new Error('Error al actualizar pago: ' + error.message);
+            throw withContext('Error al actualizar pago', error);
         }
      }
 }

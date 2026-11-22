@@ -1,111 +1,100 @@
 var express = require('express');
 var router = express.Router();
-const verificationToken = require('./verificationToken.js');
 const productsController = require('../controllers/productsController.js');
+const { onlyAdmin, anyRole } = require('./requireRole.js');
+const { sendError } = require('../utils/httpResponses.js');
 
-/* GET products listing. */
-router.get('/:id?', verificationToken, async function(req, res, next) {
-    try {
-        const products = await productsController.getProducts(req.params.id, req.query);
-        res.send(products);
-    } catch (error) {
-        res.status(500).send({message: 'Error obteniendo los productos', error: error.message});
-    }
-});
+// La autenticación (verificationToken) se aplica globalmente en app.js.
+// Lectura: cualquier rol. Escritura de productos y lotes: solo Administrador.
 
-router.post('/', async function(req, res){
-    try{
-        await productsController.addProduct(req.body);
-        res.send({message: 'Producto agregado correctamente'});
-    } catch (error) {
-        console.log(error);
-        res.status(500).send({message: 'Error agregando el producto', error: error.message});
-    }
-});
-
-router.put('/:productId', async function(req, res){
-    try{
-        await productsController.modifyProduct(req.params.productId, req.body);
-        res.send({message: 'Producto modificado correctamente'});
-    } catch (error) {
-        res.status(500).send({message: 'Error modificando el producto', error: error.message});
-    }
-});
-
-router.delete('/:productId', async function(req, res){
-    try{
-        await productsController.deleteProduct(req.params.productId);
-        res.send({message: 'Producto eliminado correctamente'});
-    } catch (error) {
-        res.status(500).send({message: 'Error eliminando el producto', error: error.message});
-    }
-});
-router.get('/stock/movements', async function(req, res) {
+router.get('/stock/movements', onlyAdmin, async function(req, res) {
     try {
         const movements = await productsController.getMovementsByLot(req.query);
         res.send(movements);
     } catch (error) {
-        console.log(error)
-        res.status(500).send({message: 'Error obteniendo el historial de movimientos', error: error.message});
+        sendError(res, error, 'Error obteniendo el historial de movimientos');
     }
 });
 
-/* GET stock / lotes listing */
-router.get('/stock/:id?', async function(req, res) {
+router.get('/stock/:id?', anyRole, async function(req, res) {
     try {
         let lots = await productsController.getLot(req.params.id);
         res.send(lots);
     } catch (error) {
-        res.status(500).send({message: 'Error obteniendo los lotes', error: error.message});
+        sendError(res, error, 'Error obteniendo los lotes');
     }
 });
 
-router.post('/stock', async function(req, res){
+router.post('/stock', onlyAdmin, async function(req, res){
     try{
-        await productsController.addStock(req.body);
+        await productsController.addStock({ ...req.body, userId: req.usuario.userId });
         res.send({message: 'Stock agregado correctamente'});
     } catch (error) {
-        console.log(error);
-        res.status(500).send({message: 'Error agregando el stock', error: error.message});
+        sendError(res, error, 'Error agregando el stock');
     }
 });
 
-
-router.put('/stock/:lotId', async function(req, res){
+router.put('/stock/:lotId', onlyAdmin, async function(req, res){
     try{
-        await productsController.modifyStock(req.params.lotId, req.body);
+        await productsController.modifyStock(req.params.lotId, { ...req.body, userId: req.usuario.userId });
         res.send({message: 'Stock modificado correctamente'});
     } catch (error) {
-        res.status(500).send({message: 'Error modificando el stock', error: error.message});
+        sendError(res, error, 'Error modificando el stock');
     }
 });
 
-router.delete('/stock/:lotId', async function(req, res){
+router.delete('/stock/:lotId', onlyAdmin, async function(req, res){
     try{
-        await productsController.deleteStock(req.body.lotId, req.body.userId);
+        await productsController.deleteStock(req.params.lotId, req.usuario.userId);
         res.send({message: 'Stock eliminado correctamente'});
     } catch (error) {
-        console.log(error)
-        res.status(500).send({message: 'Error eliminando el stock', error: error.message});
+        sendError(res, error, 'Error eliminando el stock');
     }
 });
 
-
-router.post('/stock/movements', async function(req, res) {
+router.post('/stock/adjust/:lotId', onlyAdmin, async function(req, res) {
     try {
-        await productsController.createMovement(req.body);
-        res.send({message: 'Movimiento registrado correctamente'});
-    } catch (error) {
-        res.status(500).send({message: 'Error registrando el movimiento', error: error.message});
-    }
-});
-
-router.post('/stock/adjust/:lotId', async function(req, res) {
-    try {
-        const result = await productsController.adjustStock(req.params.lotId, req.body);
+        const result = await productsController.adjustStock(req.params.lotId, { ...req.body, userId: req.usuario.userId });
         res.send({message: 'Ajuste de stock realizado correctamente', data: result});
     } catch (error) {
-        res.status(500).send({message: 'Error realizando el ajuste de stock', error: error.message});
+        sendError(res, error, 'Error realizando el ajuste de stock');
+    }
+});
+
+/* GET products listing. */
+router.get('/:id?', anyRole, async function(req, res) {
+    try {
+        const products = await productsController.getProducts(req.params.id, req.query);
+        res.send(products);
+    } catch (error) {
+        sendError(res, error, 'Error obteniendo los productos');
+    }
+});
+
+router.post('/', onlyAdmin, async function(req, res){
+    try{
+        await productsController.addProduct({ ...req.body, userId: req.usuario.userId });
+        res.send({message: 'Producto agregado correctamente'});
+    } catch (error) {
+        sendError(res, error, 'Error agregando el producto');
+    }
+});
+
+router.put('/:productId', onlyAdmin, async function(req, res){
+    try{
+        await productsController.modifyProduct(req.params.productId, req.body);
+        res.send({message: 'Producto modificado correctamente'});
+    } catch (error) {
+        sendError(res, error, 'Error modificando el producto');
+    }
+});
+
+router.delete('/:productId', onlyAdmin, async function(req, res){
+    try{
+        await productsController.deleteProduct(req.params.productId);
+        res.send({message: 'Producto eliminado correctamente'});
+    } catch (error) {
+        sendError(res, error, 'Error eliminando el producto');
     }
 });
 

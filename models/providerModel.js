@@ -1,4 +1,5 @@
 const sequelize  = require('../db.js');
+const { paginate } = require('../utils/pagination.js');
 const {DataTypes, Op} = require('sequelize');
 const Provider = sequelize.define('Provider',{
     name : {
@@ -27,12 +28,13 @@ const Provider = sequelize.define('Provider',{
 
 },{allowNull: false, timestamps: false});
 
+// Solo estos campos se pueden escribir desde la API (evita tocar providerId o deleted)
+const pickProviderFields = ({ name, phone, direction }) => ({ name, phone, direction });
+
 class providerModel{
     static async getProvider(providerId, query){
         try{
             const { Purchase, ProviderPayment,PurchaseMovement } = sequelize.models;
-            const page = parseInt(query.page) || 1;
-            const itemsPerPage = parseInt(query.itemsPerPage) || 10;
             const search = query.search || '';
 
             const whereCondition = {}
@@ -42,12 +44,11 @@ class providerModel{
             }
             whereCondition.deleted = 0
       
-            const offset = (page - 1) * itemsPerPage;
 
               const result = await  Provider.findAndCountAll({
+        distinct: true,
                 where: whereCondition,
-                limit: itemsPerPage,
-                offset: offset,
+                ...paginate(query),
                 include : [{
                     model: Purchase,
                     as: 'purchases'
@@ -63,7 +64,7 @@ class providerModel{
     }
     static async createProvider(providerData){
         try{
-            const result = await Provider.create(providerData);
+            const result = await Provider.create(pickProviderFields(providerData));
             return result;
         }catch(error){
             throw error;
@@ -72,13 +73,13 @@ class providerModel{
         
      static async updateProvider(providerId, providerData){
         try{
-            const result = await Provider.update(providerData, {where: {providerId  }});
+            const result = await Provider.update(pickProviderFields(providerData), {where: {providerId, deleted: 0}});
             return result;
         }catch(error){
             throw error;
         }
     }
-    static async deletProvider(providerId){
+    static async deleteProvider(providerId){
         try{
             const result = await Provider.update({deleted:1}, {where: {providerId}});
             return result;

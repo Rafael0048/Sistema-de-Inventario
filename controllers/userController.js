@@ -1,45 +1,25 @@
 const {userModel} = require('../models/userModel');
 class userController{
+    static async countActiveUsers(){
+        return userModel.countActiveUsers();
+    }
     static async registerUser(userData){
-        try{
-            let result = await userModel.registerUser(userData);
-                return result;
-        }catch(error){
-            throw new Error(error);
-        }
-            
-         
-    
+        return userModel.registerUser(userData);
     }
     static async loginUser(userData){
-        try{
-            let result = await userModel.loginUser(userData);
-                return result;
-        }
-        catch(error){
-            throw error;
-        }
-        
+        return userModel.loginUser(userData);
     }
     static async getUsers(query){
-        try{
-
-            let result = await userModel.getUsers(query)
-            return result
-        }
-        catch(error){
-            throw error;
-        }
+        return userModel.getUsers(query);
     }
-     static async deleteUser(query){
-        try{
-            let result = await userModel.deleteUser(query)
-            return result
-        }
-        catch(error){
-            throw error;
-        }
+    static async updateUser(userId, data, currentUserId){
+        return userModel.updateUser(userId, data, currentUserId);
     }
-    
+    static async changeOwnPassword(userId, data){
+        return userModel.changeOwnPassword(userId, data);
+    }
+    static async deleteUser(userId, currentUserId){
+        return userModel.deleteUser(userId, currentUserId);
+    }
  }
 module.exports = userController;

@@ -1,3 +1,4 @@
+const { withContext } = require('../utils/httpResponses.js');
 const {providerModel} = require('../models/providerModel.js');
 class providerController {
     static async getProvider(providerId, query) {
@@ -5,7 +6,7 @@ class providerController {
             const provider = await providerModel.getProvider(providerId, query);
             return provider;
         } catch (error) {
-            throw new Error('Error al obtener clientes: ' + error.message);
+            throw withContext('Error al obtener proveedores', error);
         }
      }
      static async createProvider(providerData) {
@@ -13,7 +14,7 @@ class providerController {
             const provider = await providerModel.createProvider(providerData);
             return provider;
         } catch (error) {
-            throw new Error('Error al crear proveedor: ' + error.message);
+            throw withContext('Error al crear proveedor', error);
         }
      }
      static async updateProvider(providerId, providerData) {
@@ -21,7 +22,7 @@ class providerController {
             const provider = await providerModel.updateProvider(providerId, providerData);
             return provider;
         } catch (error) {
-            throw new Error('Error al actualizar proveedor: ' + error.message);
+            throw withContext('Error al actualizar proveedor', error);
         }
      }
      static async deleteProvider(providerId) {
@@ -29,7 +30,7 @@ class providerController {
             const provider = await providerModel.deleteProvider(providerId);
             return provider;
         } catch (error) {
-            throw new Error('Error al eliminar proveedor: ' + error.message);
+            throw withContext('Error al eliminar proveedor', error);
         }
      }
 }

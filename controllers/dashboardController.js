@@ -1,9 +1,9 @@
 const dashboardModel = require('../models/dashboardModel');
 
 class dashboardController {
-static async getDashboardInfo(query) {
+static async getDashboardInfo(query, role) {
     try{ 
-        const dashboardInfo = await dashboardModel.getDashboardInfo(query);
+        const dashboardInfo = await dashboardModel.getDashboardInfo(query, role);
         return dashboardInfo;
     } catch (error) {
         throw error;

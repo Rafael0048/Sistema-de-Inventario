@@ -1,4 +1,5 @@
 const sequelize  = require('../db.js');
+const { paginate } = require('../utils/pagination.js');
 const {DataTypes, Op} = require('sequelize');
 const Client = sequelize.define('Client',{
     name : {
@@ -10,7 +11,7 @@ const Client = sequelize.define('Client',{
         allowNull: false
     },
     phone : {
-        type : DataTypes.NUMBER,
+        type : DataTypes.STRING(20),
 
     },
     clientId : {
@@ -29,12 +30,13 @@ const Client = sequelize.define('Client',{
     }
 },{allowNull: false, timestamps: false});
 
+// Solo estos campos se pueden escribir desde la API (evita tocar clientId o deleted)
+const pickClientFields = ({ name, lastName, phone, identification }) => ({ name, lastName, phone, identification });
+
 class clientsModel{
     static async getClients(clientId, query){
         try{
 
-            const page = parseInt(query.page) || 1;
-            const itemsPerPage = parseInt(query.itemsPerPage) || 10;
             const search = query.search || '';
             const whereCondition = {}
             if(search){
@@ -42,12 +44,10 @@ class clientsModel{
             }
         
             whereCondition.deleted = 0
-            const offset = (page - 1) * itemsPerPage;
 
               const result = await  Client.findAndCountAll({
                 where: whereCondition,
-                limit: itemsPerPage,
-                offset: offset,
+                ...paginate(query),
                 order: [['clientId', 'DESC']] 
                 })
             return result
@@ -58,7 +58,7 @@ class clientsModel{
     }
     static async createClient(clientData){
         try{
-            const result = await Client.create(clientData);
+            const result = await Client.create(pickClientFields(clientData));
             return result;
         }catch(error){
             
@@ -68,8 +68,7 @@ class clientsModel{
         
      static async updateClient(clientId, clientData){
         try{
-            console.log(clientData)
-            const result = await Client.update(clientData, {where: {clientId}});
+                        const result = await Client.update(pickClientFields(clientData), {where: {clientId, deleted: 0}});
             return result;
         }catch(error){
             
