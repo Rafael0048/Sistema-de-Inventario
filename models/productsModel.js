@@ -1,6 +1,32 @@
 const { DataTypes, Op, where } = require('sequelize');
 const {User} = require('./userModel.js')
 const sequelize = require('../db.js');
+const { paginate } = require('../utils/pagination.js');
+const createError = require('http-errors');
+const { toPositiveInt, toNonNegativeInt, toNonNegativeNumber, requireString, validateDate } = require('../utils/validation.js');
+const { computePricing } = require('../utils/pricing.js');
+
+const MAX_MARGIN_PERCENT = 1000;
+
+// Campos de precio y stock mínimo editables desde la API
+function pickPricingFields(data) {
+  const fields = {};
+  if (data.salePrice !== undefined) {
+    // Vacío o null = sin precio manual (se usa el recomendado)
+    fields.salePrice = data.salePrice === '' || data.salePrice === null
+      ? null
+      : toNonNegativeNumber(data.salePrice, 'Precio de venta');
+  }
+  if (data.marginPercent !== undefined && data.marginPercent !== '' && data.marginPercent !== null) {
+    const margin = toNonNegativeNumber(data.marginPercent, 'Margen');
+    if (margin > MAX_MARGIN_PERCENT) throw createError(400, `El margen no puede superar ${MAX_MARGIN_PERCENT}%`);
+    fields.marginPercent = margin;
+  }
+  if (data.minStock !== undefined && data.minStock !== '' && data.minStock !== null) {
+    fields.minStock = toNonNegativeInt(data.minStock, 'Stock mínimo');
+  }
+  return fields;
+}
 const Product = sequelize.define('Product', {
   productId: {
     type: DataTypes.INTEGER,
@@ -22,6 +48,23 @@ const Product = sequelize.define('Product', {
   length: {
     type: DataTypes.STRING,
     allowNull: false 
+  },
+  // Precio de venta manual; NULL = usar el precio recomendado
+  salePrice: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true
+  },
+  // Margen sobre el costo base para el precio recomendado
+  marginPercent: {
+    type: DataTypes.DECIMAL(6, 2),
+    allowNull: false,
+    defaultValue: 30
+  },
+  // Umbral de stock bajo del producto
+  minStock: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 10
   },
   deleted: {
     type : DataTypes.BOOLEAN,
@@ -87,8 +130,6 @@ class productsModels {
   static async getProducts(productId, query) {
     try {
       const { Provider } = sequelize.models;
-      const page = parseInt(query.page) || 1;
-      const itemsPerPage = parseInt(query.itemsPerPage) || 10;
       const search = query.search || '';
       const whereCondition = {}
       if(search){
@@ -97,19 +138,19 @@ class productsModels {
       whereCondition.deleted = 0
         
     
-      const noZeroStock = query.noZeroStock
+      // Llega como string en la query: solo 'true' activa el filtro
+      const noZeroStock = query.noZeroStock === true || query.noZeroStock === 'true'
       let whereLot = {};
       let isRequired = false;
       if(noZeroStock){
         isRequired = true;
-        whereLot = noZeroStock ? { actualQuantity: { [Op.gt]: 0 } } : {};      
+        whereLot = { actualQuantity: { [Op.gt]: 0 } };
       }
       whereLot.deleted = 0
-      const offset = (page - 1) * itemsPerPage;
       const result = await Product.findAndCountAll({
+        distinct: true,
         where: whereCondition,
-        limit: itemsPerPage,
-        offset: offset,
+        ...paginate(query),
         include: [{
           model: Lot,
           as: 'lot',
@@ -123,10 +164,44 @@ class productsModels {
         }],
         order: [['productId', 'DESC']] 
       });
+      await productsModels.attachPricing(result.rows);
       return result;
     } catch (error) {
       throw error;
     }
+  }
+
+  // Lotes activos (con y sin stock) agrupados por producto, para el cálculo de precios
+  static async lotsByProduct(productIds, transaction) {
+    const lots = await Lot.findAll({
+      where: { productId: productIds, deleted: 0 },
+      attributes: ['lotId', 'productId', 'price', 'actualQuantity', 'date'],
+      raw: true,
+      transaction
+    });
+    const grouped = new Map(productIds.map(id => [Number(id), []]));
+    for (const lot of lots) grouped.get(Number(lot.productId))?.push(lot);
+    return grouped;
+  }
+
+  // Agrega a cada producto el bloque "pricing" (costos, precio recomendado y efectivo, stock bajo)
+  static async attachPricing(products, transaction) {
+    if (!products.length) return products;
+    const lots = await productsModels.lotsByProduct(products.map(p => p.productId), transaction);
+    for (const product of products) {
+      const pricing = computePricing(product, lots.get(Number(product.productId)) || []);
+      if (product.dataValues) product.dataValues.pricing = pricing;
+      else product.pricing = pricing;
+    }
+    return products;
+  }
+
+  // Precio que se cobra por defecto: el manual si existe; si no, el recomendado
+  static async getEffectivePrice(productId, transaction) {
+    const product = await Product.findByPk(productId, { transaction });
+    if (!product) throw createError(400, `El producto ${productId} no existe`);
+    const lots = await productsModels.lotsByProduct([productId], transaction);
+    return computePricing(product, lots.get(Number(productId)) || []).effectivePrice ?? 0;
   }
 
   static async getLot(productId) {
@@ -149,150 +224,170 @@ class productsModels {
     }
   }
 
-  static async addStock(stockData) {
+  static async assertActiveProvider(providerId, transaction) {
+    const { Provider } = sequelize.models;
+    const provider = await Provider.findOne({ where: { providerId, deleted: 0 }, transaction });
+    if (!provider) throw createError(400, 'El proveedor no existe o fue eliminado');
+  }
+
+  static async addStock(stockData, externalTransaction) {
+    const productId = toPositiveInt(stockData.productId, 'productId');
+    const providerId = toPositiveInt(stockData.providerId, 'providerId');
+    const quantity = toPositiveInt(stockData.initialQuantity ?? stockData.quantity, 'Cantidad');
+    const price = toNonNegativeNumber(stockData.price, 'Precio');
+    const date = validateDate(stockData.date, 'Fecha', { required: false });
+    const userId = stockData.userId;
+
+    const transaction = externalTransaction || await sequelize.transaction();
     try {
-      const { initialQuantity, actualQuantity, price, date, productId, userId , providerId } = stockData;
-      
-      const result = await Lot.create({ 
-        productId, 
-        initialQuantity, 
-        price, 
-        date, 
-        actualQuantity,
+      const product = await Product.findOne({ where: { productId, deleted: 0 }, transaction });
+      if (!product) throw createError(400, 'El producto no existe o fue eliminado');
+      await productsModels.assertActiveProvider(providerId, transaction);
+
+      const result = await Lot.create({
+        productId,
+        initialQuantity: quantity,
+        actualQuantity: quantity,
+        price,
+        date,
         status: 'Disponible',
         providerId
-      });
+      }, { transaction });
 
       await LotMovement.create({
         lotId: result.lotId,
         movementType: 'ENTRADA',
-        quantity: initialQuantity,
+        quantity,
         motive: 'Ingreso de lote',
-        userId: userId || 1,
+        userId,
         timeStamp: new Date()
-      });
-     
+      }, { transaction });
 
+      if (!externalTransaction) await transaction.commit();
       return result;
     } catch (error) {
+      if (!externalTransaction) await transaction.rollback();
       throw error;
     }
   }
 
   static async addProduct(productData) {
+    const name = requireString(productData.name, 'Nombre');
+    const { width, height, length, price, date, quantity, userId, providerId } = productData;
+    const transaction = await sequelize.transaction();
     try {
-      const { name, width, height, length, price, date, quantity, userId } = productData;
-      const result = await Product.create({ name, width, height, length });
+      const result = await Product.create({ name, width, height, length, ...pickPricingFields(productData) }, { transaction });
 
-      if (price && quantity && date) {
+      // Lote inicial opcional: requiere cantidad, precio y proveedor
+      if (quantity) {
         await productsModels.addStock({
           productId: result.productId,
           initialQuantity: quantity,
-          actualQuantity: quantity,
           price,
           date,
+          providerId,
           userId
-        });
+        }, transaction);
       }
+      await transaction.commit();
       return result;
     } catch (error) {
+      await transaction.rollback();
       throw error;
     }
   }
 
   static async modifyProduct(productId, productData) {
-    try {
-      const { name, width, height, length } = productData;
-      const result = await Product.update({ name, width, height, length }, { where: { productId } });
-      return result;
-    } catch (error) {
-      throw error;
-    }
+    const { name, width, height, length } = productData;
+    const changes = { width, height, length, ...pickPricingFields(productData) };
+    if (name !== undefined) changes.name = requireString(name, 'Nombre');
+    const [updated] = await Product.update(changes, { where: { productId, deleted: 0 } });
+    if (!updated) throw createError(404, 'Producto no encontrado');
+    return updated;
   }
 
   static async deleteProduct(productId) {
-    try {
-      const result = await Product.update({deleted:1}, { where: { productId } });
-      return result;
-    } catch (error) {
-      throw error;
-    }
+    const [updated] = await Product.update({ deleted: 1 }, { where: { productId, deleted: 0 } });
+    if (!updated) throw createError(404, 'Producto no encontrado');
+    return updated;
   }
 
   static async modifyStock(lotId, stockData) {
-    try {
-      const { quantity, price, date, userId, oldQuantity } = stockData;
-      let result;
-      let movementType;
-      if(quantity>=1){
-         result = await Lot.update({ actualQuantity: quantity, price, date, status:'Disponible' }, { where: { lotId } });
-        }else{
-          result = await Lot.update({ actualQuantity: quantity, price, date, status:'Vendido' }, { where: { lotId } });
-          
-        }
-        const registerQuantity = quantity - oldQuantity;  
-        if(registerQuantity>0){
-          movementType = 'AJUSTE POSITIVO'
-        }else{
-          movementType = 'AJUSTE NEGATIVO'
-        }
-      await LotMovement.create({
-        lotId: lotId,
-        movementType: movementType,
-        quantity: registerQuantity,
-        motive: 'Ajuste del lote',
-        userId: userId || 1,
-        timeStamp: new Date()
-      });
+    const quantity = toNonNegativeInt(stockData.quantity, 'Cantidad');
+    const price = toNonNegativeNumber(stockData.price, 'Precio', { required: false });
+    const date = validateDate(stockData.date, 'Fecha', { required: false });
+    const providerId = stockData.providerId !== undefined && stockData.providerId !== null
+      ? toPositiveInt(stockData.providerId, 'providerId')
+      : undefined;
+    const userId = stockData.userId;
 
-      return result;
+    const transaction = await sequelize.transaction();
+    try {
+      const lot = await Lot.findOne({ where: { lotId, deleted: 0 }, transaction, lock: transaction.LOCK.UPDATE });
+      if (!lot) throw createError(404, 'Lote no encontrado');
+      if (providerId !== undefined && providerId !== lot.providerId) {
+        await productsModels.assertActiveProvider(providerId, transaction);
+      }
+
+      // La diferencia se calcula con el valor real de la BD, no con el que envía el cliente
+      const registerQuantity = quantity - Number(lot.actualQuantity);
+      await lot.update({
+        actualQuantity: quantity,
+        price: price ?? lot.price,
+        date: date ?? lot.date,
+        providerId: providerId ?? lot.providerId,
+        status: quantity >= 1 ? 'Disponible' : 'Vendido'
+      }, { transaction });
+
+      if (registerQuantity !== 0) {
+        await LotMovement.create({
+          lotId: lot.lotId,
+          movementType: registerQuantity > 0 ? 'AJUSTE POSITIVO' : 'AJUSTE NEGATIVO',
+          quantity: registerQuantity,
+          motive: 'Ajuste del lote',
+          userId,
+          timeStamp: new Date()
+        }, { transaction });
+      }
+
+      await transaction.commit();
+      return lot;
     } catch (error) {
+      await transaction.rollback();
       throw error;
     }
   }
 
-  static async deleteStock(lotId,userId) {
+  static async deleteStock(lotId, userId) {
+    const transaction = await sequelize.transaction();
     try {
-      const lot = await Lot.findByPk(lotId);
-      const result = await Lot.update({deleted:1}, { where: { lotId } });
-      const movementType = 'AJUSTE NEGATIVO';
-      await LotMovement.create({
-        lotId: lotId,
-        movementType: movementType,
-        quantity: -(lot.actualQuantity),
-        motive: 'Eliminación del lote',
-        userId: userId,
-        timeStamp: new Date()
-      });
-      return result;
+      const lot = await Lot.findByPk(lotId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!lot) throw createError(404, 'Lote no encontrado');
+      if (lot.deleted) throw createError(409, `El lote #${lotId} ya fue eliminado`);
+
+      await lot.update({ deleted: 1 }, { transaction });
+      if (Number(lot.actualQuantity) !== 0) {
+        await LotMovement.create({
+          lotId: lot.lotId,
+          movementType: 'AJUSTE NEGATIVO',
+          quantity: -Number(lot.actualQuantity),
+          motive: 'Eliminación del lote',
+          userId,
+          timeStamp: new Date()
+        }, { transaction });
+      }
+      await transaction.commit();
+      return lot;
     } catch (error) {
+      await transaction.rollback();
       throw error;
     }
   }
 
-  
-  static async createMovement(movementData) {
-    try {
-      const { lotId, movementType, quantity, motive, userId } = movementData;
-      const result = await LotMovement.create({
-        lotId,
-        movementType,
-        quantity,
-        motive,
-        userId,
-        timeStamp: new Date()
-      });
-      return result;
-    } catch (error) {
-      throw error;
-    }
-  }
 
   static async getMovementsByLot(query) {
   try {
   console.log(query);
-  const page = parseInt(query.page) || 1;
-  const itemsPerPage = parseInt(query.itemsPerPage) || 10;
   const search = query.search || '';
   const movementType = query.movementType || '';
   const product = query.product || '';
@@ -311,7 +406,6 @@ class productsModels {
 
   const productWhere = product ? { name: { [Op.like]: `%${product}%` },deleted:0 } : undefined;
   const userWhere = user ? {userName : { [Op.like]: `%${user}%`}}: undefined
-  const offset = (page - 1) * itemsPerPage;
 
   const includeConfig = [
     {
@@ -339,8 +433,7 @@ class productsModels {
 
   const result = await LotMovement.findAndCountAll({
     where: whereCondition,
-    limit: itemsPerPage,
-    offset: offset,
+    ...paginate(query),
     distinct: true,
     include: includeConfig,
     order: [['movementId', 'DESC']]
@@ -386,31 +479,39 @@ class productsModels {
  }
 
   static async adjustStock(lotId, adjustData) {
+    const newQuantity = toNonNegativeInt(adjustData.newQuantity, 'newQuantity');
+    const motive = typeof adjustData.motive === 'string' && adjustData.motive.trim()
+      ? adjustData.motive.trim().slice(0, 50)
+      : 'Ajuste de inventario';
+    const userId = adjustData.userId;
+
+    const transaction = await sequelize.transaction();
     try {
-      const { newQuantity, motive, userId, movementType } = adjustData;
+      const lot = await Lot.findOne({ where: { lotId, deleted: 0 }, transaction, lock: transaction.LOCK.UPDATE });
+      if (!lot) throw createError(404, 'Lote no encontrado');
 
-      const lot = await Lot.findByPk(lotId);
-      if (!lot) throw new Error('Lote no encontrado');
+      const diferencia = newQuantity - Number(lot.actualQuantity);
+      await lot.update({
+        actualQuantity: newQuantity,
+        status: newQuantity === 0 ? 'Vendido' : 'Disponible'
+      }, { transaction });
 
-      const diferencia = newQuantity - lot.actualQuantity;
-      const newStatus = newQuantity === 0 ? 'Vendido' : 'Disponible';
+      // Se usan los mismos tipos que cuentan las métricas de movimientos
+      if (diferencia !== 0) {
+        await LotMovement.create({
+          lotId: lot.lotId,
+          movementType: diferencia < 0 ? 'AJUSTE NEGATIVO' : 'AJUSTE POSITIVO',
+          quantity: diferencia,
+          motive,
+          userId,
+          timeStamp: new Date()
+        }, { transaction });
+      }
 
-      await Lot.update(
-        { actualQuantity: newQuantity, status: newStatus },
-        { where: { lotId } }
-      );
-
-      await LotMovement.create({
-        lotId,
-        movementType: movementType || (diferencia < 0 ? 'MERMA' : 'INGRESO'),
-        quantity: diferencia,
-        motive: motive || 'Ajuste de inventario',
-        userId: userId || 1,
-        timeStamp: new Date()
-      });
-
+      await transaction.commit();
       return { success: true, newQuantity };
     } catch (error) {
+      await transaction.rollback();
       throw error;
     }
   }

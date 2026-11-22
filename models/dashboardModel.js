@@ -1,151 +1,188 @@
 const sequelize = require('../db.js');
-const { DataTypes, Op, where } = require('sequelize');
+const { Op } = require('sequelize');
+const { validateDate } = require('../utils/validation.js');
 
-class dashboardModel {
-    static async getDashboardInfo(query) {
-        const transaction = await sequelize.transaction();
-
-        try {
-            const { Client, Provider, Purchase, ProviderPayment, Lot, Sale, Payment, SaleMovement, Product } = sequelize.models;
-            const { startDate, endDate } = query;
-            const dateFilter = {};
-            if (startDate && endDate) {
-    if (startDate === endDate) {
-        dateFilter[Op.and] = [
-            sequelize.where(sequelize.fn('DATE', sequelize.col('date')), startDate)
-        ];
-    } else {
-        dateFilter[Op.and] = [
-            sequelize.where(sequelize.fn('DATE', sequelize.col('date')), {
-                [Op.between]: [startDate, endDate]
-            })
-        ];
-    }
-}
-            const totalClients = await Client.count({ transaction });
-const totalProviders = await Provider.count({ transaction });
-
-const totalPurchasesAmount = await Purchase.sum('totalPurchase', { 
-    where: dateFilter, 
-    transaction 
-}) || 0;
-
-const totalPaymentsProviderAmount = await ProviderPayment.sum('dolarValue', {
-    where: { status: 'Confirmado', ...dateFilter },
-    transaction
-}) || 0;
-
-const totalSalesAmount = await Sale.sum('totalSale', { 
-    where: dateFilter, 
-    transaction 
-}) || 0;
-
-const totalPaymentsAmount = await Payment.sum('dolarValue', {
-    where: { status: 'Confirmado', ...dateFilter },
-    transaction
-}) || 0;
-
-const pendingProvidersCount = await Purchase.count({
-    distinct: true,
-    col: 'providerId',
-    where: {
-        status: { [Op.in]: ['Pendiente', 'Parcial'] },
-        ...dateFilter
-    },
-    transaction
-});
-const salesHistory = await Sale.findAll({
-                attributes: [
-                    [sequelize.fn('DATE', sequelize.col('date')), 'date'],
-                    [sequelize.fn('SUM', sequelize.col('totalSale')), 'total']
-                ],
-                where: dateFilter,
-                group: [sequelize.fn('DATE', sequelize.col('date'))],
-                order: [[sequelize.fn('DATE', sequelize.col('date')), 'ASC']],
-                raw: true,
-                transaction
-            });
-
-            const purchasesHistory = await Purchase.findAll({
-                attributes: [
-                    [sequelize.fn('DATE', sequelize.col('date')), 'date'],
-                    [sequelize.fn('SUM', sequelize.col('totalPurchase')), 'total']
-                ],
-                where: dateFilter,
-                group: [sequelize.fn('DATE', sequelize.col('date'))],
-                order: [[sequelize.fn('DATE', sequelize.col('date')), 'ASC']],
-                raw: true,
-                transaction
-            });
-
-const lowStockLotsCount = await Lot.count({
-    where: {
-        actualQuantity: { [Op.lte]: 10 },
-        status: 'Disponible'
-    },
-    transaction
-});
-const topSellingProducts = await SaleMovement.findAll({
-    attributes: [
-        'productId',
-        [sequelize.fn('SUM', sequelize.col('quantity')), 'totalQuantitySold'],
-        [sequelize.fn('SUM', sequelize.col('subtotal')), 'totalRevenue']
-    ],
-    include: [
-        {
-            model: Sale,
-            attributes: [],
-            where: {
-                status: 'Pagado', // O el estado de venta completada en tu sistema
-                ...dateFilter
-            },
-            transaction
-        },
-        {
-            model: Product,
-            as: 'product',
-            attributes: ['productId', 'name']
-        }
-    ],
-    group: ['productId'],
-    order: [[sequelize.literal('totalQuantitySold'), 'DESC']],
-    limit: 5, 
-    transaction
-});
-console.log(topSellingProducts)
-
-await transaction.commit();
-
-const salesData = salesHistory.map(h => Number(h.total));
-const purchasesData = purchasesHistory.map(h => Number(h.total));
-const totalDebt = Math.max(0, totalPurchasesAmount - totalPaymentsProviderAmount); 
-const totalPendingPayments = Math.max(0, totalSalesAmount - totalPaymentsAmount);    
-const totalProfit = totalSalesAmount - totalPurchasesAmount;                        
-
-return {
-    kpis: {
-        totalClients,
-        totalProviders,
-        totalPurchasesAmount,
-        totalPaymentsProviderAmount,
-        totalDebt,
-        pendingProvidersCount,
-        lowStockLotsCount,
-        totalSalesAmount,
-        totalPaymentsAmount,
-        totalProfit,
-        totalPendingPayments,
-        salesData,
-        purchasesData
-    },
-     topSellingProducts
+// Filtro de fechas para consultas con el ORM (columna `date` sin ambigüedad).
+const buildDateFilter = (startDate, endDate) => {
+    const conditions = [];
+    if (startDate) conditions.push(sequelize.where(sequelize.fn('DATE', sequelize.col('date')), { [Op.gte]: startDate }));
+    if (endDate) conditions.push(sequelize.where(sequelize.fn('DATE', sequelize.col('date')), { [Op.lte]: endDate }));
+    return conditions.length ? { [Op.and]: conditions } : {};
 };
 
-        } catch (error) {
-            console.error('Error al obtener información del dashboard:', error);
-            await transaction.rollback();
-            throw new Error('Error al obtener información del dashboard: ' + error.message);
+// Filtro de fechas para SQL crudo sobre una columna calificada (p. ej. `s.date`).
+const sqlDateFilter = (column, startDate, endDate) => {
+    let sql = '';
+    if (startDate) sql += ` AND DATE(${column}) >= :startDate`;
+    if (endDate) sql += ` AND DATE(${column}) <= :endDate`;
+    return sql;
+};
+
+const table = (model) => sequelize.getQueryInterface().queryGenerator.quoteTable(model.getTableName());
+const toNumber = (value) => Math.round(Number(value || 0) * 100) / 100;
+
+class dashboardModel {
+    static parseRange(query) {
+        return {
+            startDate: validateDate(query.startDate, 'startDate', { required: false }),
+            endDate: validateDate(query.endDate, 'endDate', { required: false })
+        };
+    }
+
+    static async getDashboardInfo(query, role) {
+        if (role !== 'Administrador') {
+            return dashboardModel.getSellerDashboard(query);
         }
+        return dashboardModel.getAdminDashboard(query);
+    }
+
+    // Top 5 por unidades de ventas no anuladas. Los ingresos solo se incluyen para el Administrador.
+    static async topSellingProducts(range, { includeRevenue }) {
+        const { Sale, SaleMovement, Product } = sequelize.models;
+        const attributes = [
+            'productId',
+            [sequelize.fn('SUM', sequelize.col('quantity')), 'totalQuantitySold']
+        ];
+        if (includeRevenue) attributes.push([sequelize.fn('SUM', sequelize.col('subTotal')), 'totalRevenue']);
+
+        return SaleMovement.findAll({
+            attributes,
+            include: [
+                { model: Sale, attributes: [], where: { deleted: false, ...buildDateFilter(range.startDate, range.endDate) } },
+                { model: Product, as: 'product', attributes: ['productId', 'name'] }
+            ],
+            group: ['productId'],
+            order: [[sequelize.literal('totalQuantitySold'), 'DESC']],
+            limit: 5
+        });
+    }
+
+    // Productos activos cuyo stock total (lotes no eliminados) está en o por debajo de su stock mínimo
+    static async countLowStockProducts() {
+        const { Product, Lot } = sequelize.models;
+        const [row] = await sequelize.query(`
+            SELECT COUNT(*) AS total FROM (
+                SELECT p.productId, p.minStock, COALESCE(SUM(l.actualQuantity), 0) AS stock
+                FROM ${table(Product)} p
+                LEFT JOIN ${table(Lot)} l ON l.productId = p.productId AND l.deleted = 0
+                WHERE p.deleted = 0
+                GROUP BY p.productId, p.minStock
+            ) x WHERE x.stock <= x.minStock`, { type: sequelize.QueryTypes.SELECT });
+        return Number(row.total);
+    }
+
+    // Vista reducida para Vendedor: sin montos, deudas, ganancias ni datos de proveedores.
+    static async getSellerDashboard(query) {
+        const { Client, Sale } = sequelize.models;
+        const range = dashboardModel.parseRange(query);
+
+        const [totalClients, lowStockProductsCount, salesCount, topSellingProducts] = await Promise.all([
+            Client.count({ where: { deleted: 0 } }),
+            dashboardModel.countLowStockProducts(),
+            Sale.count({ where: { deleted: false, ...buildDateFilter(range.startDate, range.endDate) } }),
+            dashboardModel.topSellingProducts(range, { includeRevenue: false })
+        ]);
+
+        return {
+            scope: 'seller',
+            kpis: { totalClients, lowStockProductsCount, salesCount },
+            topSellingProducts
+        };
+    }
+
+    static async getAdminDashboard(query) {
+        const { Client, Provider, Purchase, ProviderPayment, Lot, Sale, Payment, SaleMovement } = sequelize.models;
+        const range = dashboardModel.parseRange(query);
+        const select = (sql) => sequelize.query(sql, { replacements: range, type: sequelize.QueryTypes.SELECT });
+
+        // Ventas del período (no anuladas) y lo cobrado/pendiente de esas mismas ventas
+        const salesSql = `
+            SELECT COUNT(*) AS salesCount,
+                   COALESCE(SUM(s.totalSale), 0) AS totalSales,
+                   COALESCE(SUM(LEAST(COALESCE(p.paid, 0), s.totalSale)), 0) AS collected,
+                   COALESCE(SUM(GREATEST(s.totalSale - COALESCE(p.paid, 0), 0)), 0) AS pending
+            FROM ${table(Sale)} s
+            LEFT JOIN (
+                SELECT saleId, SUM(dolarValue) AS paid FROM ${table(Payment)}
+                WHERE status = 'Confirmado' GROUP BY saleId
+            ) p ON p.saleId = s.saleId
+            WHERE s.deleted = 0 ${sqlDateFilter('s.date', range.startDate, range.endDate)}`;
+
+        // Compras del período (no anuladas) y lo pagado/adeudado de esas mismas compras
+        const purchasesSql = `
+            SELECT COALESCE(SUM(pu.totalPurchase), 0) AS totalPurchases,
+                   COALESCE(SUM(LEAST(COALESCE(pp.paid, 0), pu.totalPurchase)), 0) AS paid,
+                   COALESCE(SUM(GREATEST(pu.totalPurchase - COALESCE(pp.paid, 0), 0)), 0) AS debt,
+                   COUNT(DISTINCT CASE WHEN pu.totalPurchase - COALESCE(pp.paid, 0) > 0.005 THEN pu.providerId END) AS providersWithDebt
+            FROM ${table(Purchase)} pu
+            LEFT JOIN (
+                SELECT purchaseId, SUM(dolarValue) AS paid FROM ${table(ProviderPayment)}
+                WHERE status = 'Confirmado' GROUP BY purchaseId
+            ) pp ON pp.purchaseId = pu.purchaseId
+            WHERE pu.deleted = 0 ${sqlDateFilter('pu.date', range.startDate, range.endDate)}`;
+
+        // Costo de lo vendido: unidades vendidas × costo del lote del que salieron
+        const profitSql = `
+            SELECT COALESCE(SUM(sm.subTotal), 0) AS revenue,
+                   COALESCE(SUM(sm.quantity * l.price), 0) AS costOfGoodsSold
+            FROM ${table(SaleMovement)} sm
+            JOIN ${table(Sale)} s ON s.saleId = sm.saleId
+            JOIN ${table(Lot)} l ON l.lotId = sm.lotId
+            WHERE s.deleted = 0 ${sqlDateFilter('s.date', range.startDate, range.endDate)}`;
+
+        const historySql = (model, alias, totalColumn) => `
+            SELECT DATE_FORMAT(${alias}.date, '%Y-%m-%d') AS day, SUM(${alias}.${totalColumn}) AS total
+            FROM ${table(model)} ${alias}
+            WHERE ${alias}.deleted = 0 ${sqlDateFilter(`${alias}.date`, range.startDate, range.endDate)}
+            GROUP BY day
+            ORDER BY day ASC`;
+
+        const [
+            [sales], [purchases], [profit], salesHistory, purchasesHistory,
+            totalClients, totalProviders, lowStockProductsCount, topSellingProducts
+        ] = await Promise.all([
+            select(salesSql),
+            select(purchasesSql),
+            select(profitSql),
+            select(historySql(Sale, 's', 'totalSale')),
+            select(historySql(Purchase, 'pu', 'totalPurchase')),
+            Client.count({ where: { deleted: 0 } }),
+            Provider.count({ where: { deleted: 0 } }),
+            dashboardModel.countLowStockProducts(),
+            dashboardModel.topSellingProducts(range, { includeRevenue: true })
+        ]);
+
+        const revenue = toNumber(profit.revenue);
+        const costOfGoodsSold = toNumber(profit.costOfGoodsSold);
+        const totalProfit = toNumber(revenue - costOfGoodsSold);
+
+        return {
+            scope: 'admin',
+            kpis: {
+                totalClients,
+                totalProviders,
+                lowStockProductsCount,
+                salesCount: Number(sales.salesCount),
+                // Ventas y cuentas por cobrar
+                totalSalesAmount: toNumber(sales.totalSales),
+                totalPaymentsAmount: toNumber(sales.collected),
+                totalPendingPayments: toNumber(sales.pending),
+                // Compras y cuentas por pagar
+                totalPurchasesAmount: toNumber(purchases.totalPurchases),
+                totalPaymentsProviderAmount: toNumber(purchases.paid),
+                totalDebt: toNumber(purchases.debt),
+                pendingProvidersCount: Number(purchases.providersWithDebt),
+                // Ganancia bruta = ingresos − costo de lo vendido
+                costOfGoodsSold,
+                totalProfit,
+                profitMargin: revenue > 0 ? toNumber((totalProfit / revenue) * 100) : 0,
+                salesData: salesHistory.map(h => toNumber(h.total)),
+                salesDates: salesHistory.map(h => h.day),
+                purchasesData: purchasesHistory.map(h => toNumber(h.total)),
+                purchasesDates: purchasesHistory.map(h => h.day)
+            },
+            topSellingProducts
+        };
     }
 }
 module.exports = dashboardModel;
