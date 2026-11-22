@@ -13,6 +13,7 @@ let salesRouter = require('./routes/salesRoute')
 let providerRouter = require('./routes/providerRoute')
 let purchaseRouter = require('./routes/purchaseRoute')
 let dashboardRouter = require('./routes/dashboardRoute')
+let reportsRouter = require('./routes/reportsRoute')
 const authRoute = require('./routes/verificationToken')
 var app = express();
 
@@ -24,7 +25,21 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
-app.use(cors({ origin: 'http://localhost:4000' }));
+// Orígenes permitidos: CORS_ORIGINS (separados por coma). Por defecto, el servidor de Vite.
+// La app de Electron empaquetada se carga desde file:// y envía "Origin: null";
+// se acepta salvo que CORS_ALLOW_FILE_ORIGIN=false. La API se protege con el token
+// Bearer (no con cookies), así que CORS no es su barrera de seguridad.
+const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:4000')
+  .split(',').map(origin => origin.trim()).filter(Boolean);
+const allowFileOrigin = process.env.CORS_ALLOW_FILE_ORIGIN !== 'false';
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true); // herramientas sin navegador (curl, Postman)
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    if (allowFileOrigin && (origin === 'null' || origin.startsWith('file://'))) return callback(null, true);
+    return callback(null, false);
+  }
+}));
 app.use('/usuarios', usersRouter);
 app.use(authRoute)
 app.use('/productos', productsRouter);
@@ -33,6 +48,7 @@ app.use('/compras', purchaseRouter);
 app.use('/ventas',salesRouter)
 app.use('/proveedores', providerRouter)
 app.use('/dashboard', dashboardRouter)
+app.use('/reportes', reportsRouter)
 // catch 404 and forward to error handler
 app.use(function(req, res, next) {
   next(createError(404));
