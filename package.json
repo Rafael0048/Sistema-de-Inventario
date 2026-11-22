@@ -4,7 +4,11 @@
   "private": true,
   "scripts": {
     "start": "node ./bin/www",
-    "dev": "npx nodemon ./bin/www"
+    "dev": "npx nodemon ./bin/www",
+    "migrate": "node scripts/migrate.js",
+    "test": "node --test \"tests/**/*.test.js\"",
+    "test:unit": "node --test \"tests/unit/*.test.js\"",
+    "test:integration": "node --test --test-concurrency=1 \"tests/integration/*.test.js\""
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -16,9 +20,10 @@
     "http-errors": "~1.6.3",
     "jsonwebtoken": "^9.0.3",
     "morgan": "~1.9.1",
-    "mysql": "^2.18.1",
     "mysql2": "^3.22.5",
-    "nodemon": "^3.1.14",
     "sequelize": "^6.37.8"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
   }
 }
