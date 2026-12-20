@@ -128,17 +128,17 @@ class reportsModel {
     };
   }
 
-  // Historial de pagos de ventas y/o compras del período
+  // Historial de pagos de ventas, compras y/o gastos operativos del período
   static async payments(query) {
-    const { Sale, Payment, Client, Purchase, ProviderPayment, Provider } = sequelize.models;
+    const { Sale, Payment, Client, Purchase, ProviderPayment, Provider, OperatingExpense } = sequelize.models;
     const range = parseRange(query);
     const type = query.type || 'todos';
-    if (!['ventas', 'compras', 'todos'].includes(type)) {
-      throw createError(400, 'type debe ser ventas, compras o todos');
+    if (!['ventas', 'compras', 'gastos', 'todos'].includes(type)) {
+      throw createError(400, 'type debe ser ventas, compras, gastos o todos');
     }
 
     const parts = [];
-    if (type !== 'compras') {
+    if (type === 'todos' || type === 'ventas') {
       parts.push(`
         SELECT 'Venta' AS type, p.paymentId AS paymentId, p.saleId AS documentId,
                TRIM(CONCAT(COALESCE(c.name, ''), ' ', COALESCE(c.lastName, ''))) AS party,
@@ -149,7 +149,7 @@ class reportsModel {
         LEFT JOIN ${table(Client)} c ON c.clientId = s.clientId
         WHERE 1 = 1 ${sqlDateFilter('p.date', range)}`);
     }
-    if (type !== 'ventas') {
+    if (type === 'todos' || type === 'compras') {
       parts.push(`
         SELECT 'Compra' AS type, pp.providerPaymentId AS paymentId, pp.purchaseId AS documentId,
                pr.name AS party,
@@ -159,6 +159,15 @@ class reportsModel {
         JOIN ${table(Purchase)} pu ON pu.purchaseId = pp.purchaseId
         LEFT JOIN ${table(Provider)} pr ON pr.providerId = pp.providerId
         WHERE 1 = 1 ${sqlDateFilter('pp.date', range)}`);
+    }
+    if (type === 'todos' || type === 'gastos') {
+      parts.push(`
+        SELECT 'Gasto operativo' AS type, oe.expenseId AS paymentId, oe.expenseId AS documentId,
+               CONCAT(oe.category, ' — ', oe.description) AS party,
+               oe.method, oe.dolarValue, oe.bsValue, oe.exchangeRate, 'Confirmado' AS status,
+               DATE_FORMAT(oe.date, '%Y-%m-%d') AS date
+        FROM ${table(OperatingExpense)} oe
+        WHERE oe.deleted = 0 ${sqlDateFilter('oe.date', range)}`);
     }
 
     const rows = (await select(`${parts.join(' UNION ALL ')} ORDER BY date DESC, paymentId DESC`, range))
@@ -170,11 +179,114 @@ class reportsModel {
       }));
 
     const confirmed = rows.filter(row => row.status === 'Confirmado');
+    const received = money(confirmed.filter(r => r.type === 'Venta').reduce((t, r) => t + r.dolarValue, 0));
+    const paidOut = money(confirmed.filter(r => r.type === 'Compra').reduce((t, r) => t + r.dolarValue, 0));
+    const operatingExpenses = money(confirmed.filter(r => r.type === 'Gasto operativo').reduce((t, r) => t + r.dolarValue, 0));
     return {
       rows,
       totals: {
-        received: money(confirmed.filter(r => r.type === 'Venta').reduce((t, r) => t + r.dolarValue, 0)),
-        paidOut: money(confirmed.filter(r => r.type === 'Compra').reduce((t, r) => t + r.dolarValue, 0))
+        received,
+        paidOut,
+        operatingExpenses,
+        netCashFlow: money(received - paidOut - operatingExpenses)
+      }
+    };
+  }
+
+  // Compras directas vs. gastos varios prorrateados y costo real total por compra
+  static async purchasesAndExpenses(query) {
+    const { Purchase, PurchaseMovement, Provider } = sequelize.models;
+    const range = parseRange(query);
+    const params = { ...range };
+    let extraFilter = '';
+    if (query.provider && String(query.provider).trim()) {
+      params.provider = `%${String(query.provider).trim()}%`;
+      extraFilter += ' AND pr.name LIKE :provider';
+    }
+    if (query.expenseGroup && String(query.expenseGroup).trim()) {
+      params.expenseGroup = `%${String(query.expenseGroup).trim()}%`;
+      extraFilter += ' AND pu.expenseGroupName LIKE :expenseGroup';
+    }
+
+    const rows = (await select(`
+      SELECT pu.purchaseId,
+             DATE_FORMAT(pu.date, '%Y-%m-%d') AS date,
+             pr.name AS providerName,
+             pu.supplierInvoiceNumber,
+             COALESCE(m.units, 0) AS units,
+             pu.totalPurchase AS directTotal,
+             pu.expenseGroupName,
+             COALESCE(pu.expensesTotal, 0) AS expensesTotal,
+             (pu.totalPurchase + COALESCE(pu.expensesTotal, 0)) AS realTotal,
+             pu.status
+      FROM ${table(Purchase)} pu
+      JOIN ${table(Provider)} pr ON pr.providerId = pu.providerId
+      LEFT JOIN (
+        SELECT purchaseId, SUM(quantity) AS units
+        FROM ${table(PurchaseMovement)}
+        GROUP BY purchaseId
+      ) m ON m.purchaseId = pu.purchaseId
+      WHERE pu.deleted = 0 ${sqlDateFilter('pu.date', range)} ${extraFilter}
+      ORDER BY pu.date DESC, pu.purchaseId DESC`, params))
+      .map(row => {
+        const units = Number(row.units || 0);
+        const expensesTotal = money(row.expensesTotal);
+        return {
+          ...row,
+          units,
+          directTotal: money(row.directTotal),
+          expensesTotal,
+          realTotal: money(row.realTotal),
+          avgExpensePerUnit: units > 0 ? money(expensesTotal / units) : 0
+        };
+      });
+
+    return {
+      rows,
+      totals: {
+        purchasesCount: rows.length,
+        ...reportsModel.sumTotals(rows, ['units', 'directTotal', 'expensesTotal', 'realTotal'])
+      }
+    };
+  }
+
+  // Gastos operativos del período (alquiler, nómina, servicios, etc.)
+  static async operatingExpenses(query) {
+    const { OperatingExpense, User } = sequelize.models;
+    const range = parseRange(query);
+    const params = { ...range };
+    let extraFilter = '';
+    if (query.category && String(query.category).trim()) {
+      params.category = String(query.category).trim();
+      extraFilter += ' AND oe.category = :category';
+    }
+
+    const rows = (await select(`
+      SELECT oe.expenseId,
+             DATE_FORMAT(oe.date, '%Y-%m-%d') AS date,
+             oe.category,
+             oe.description,
+             oe.method,
+             oe.dolarValue,
+             oe.bsValue,
+             oe.exchangeRate,
+             u.userName
+      FROM ${table(OperatingExpense)} oe
+      LEFT JOIN ${table(User)} u ON u.userId = oe.userId
+      WHERE oe.deleted = 0 ${sqlDateFilter('oe.date', range)} ${extraFilter}
+      ORDER BY oe.date DESC, oe.expenseId DESC`, params))
+      .map(row => ({
+        ...row,
+        dolarValue: money(row.dolarValue),
+        bsValue: money(row.bsValue),
+        exchangeRate: row.exchangeRate !== null ? Number(row.exchangeRate) : null
+      }));
+
+    return {
+      rows,
+      totals: {
+        count: rows.length,
+        ...reportsModel.sumTotals(rows, ['dolarValue', 'bsValue'])
       }
     };
   }

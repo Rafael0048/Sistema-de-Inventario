@@ -40,10 +40,10 @@ class dashboardModel {
     static async topSellingProducts(range, { includeRevenue }) {
         const { Sale, SaleMovement, Product } = sequelize.models;
         const attributes = [
-            'productId',
-            [sequelize.fn('SUM', sequelize.col('quantity')), 'totalQuantitySold']
+            [sequelize.col('SaleMovement.productId'), 'productId'],
+            [sequelize.fn('SUM', sequelize.col('SaleMovement.quantity')), 'totalQuantitySold']
         ];
-        if (includeRevenue) attributes.push([sequelize.fn('SUM', sequelize.col('subTotal')), 'totalRevenue']);
+        if (includeRevenue) attributes.push([sequelize.fn('SUM', sequelize.col('SaleMovement.subTotal')), 'totalRevenue']);
 
         return SaleMovement.findAll({
             attributes,
@@ -51,7 +51,11 @@ class dashboardModel {
                 { model: Sale, attributes: [], where: { deleted: false, ...buildDateFilter(range.startDate, range.endDate) } },
                 { model: Product, as: 'product', attributes: ['productId', 'name'] }
             ],
-            group: ['productId'],
+            group: [
+                sequelize.col('SaleMovement.productId'),
+                sequelize.col('product.productId'),
+                sequelize.col('product.name')
+            ],
             order: [[sequelize.literal('totalQuantitySold'), 'DESC']],
             limit: 5
         });
@@ -91,7 +95,7 @@ class dashboardModel {
     }
 
     static async getAdminDashboard(query) {
-        const { Client, Provider, Purchase, ProviderPayment, Lot, Sale, Payment, SaleMovement } = sequelize.models;
+        const { Client, Provider, Purchase, ProviderPayment, Lot, Sale, Payment, SaleMovement, OperatingExpense } = sequelize.models;
         const range = dashboardModel.parseRange(query);
         const select = (sql) => sequelize.query(sql, { replacements: range, type: sequelize.QueryTypes.SELECT });
 
@@ -111,6 +115,8 @@ class dashboardModel {
         // Compras del período (no anuladas) y lo pagado/adeudado de esas mismas compras
         const purchasesSql = `
             SELECT COALESCE(SUM(pu.totalPurchase), 0) AS totalPurchases,
+                   COALESCE(SUM(pu.expensesTotal), 0) AS totalExpenses,
+                   COALESCE(SUM(pu.totalPurchase + COALESCE(pu.expensesTotal, 0)), 0) AS totalRealPurchases,
                    COALESCE(SUM(LEAST(COALESCE(pp.paid, 0), pu.totalPurchase)), 0) AS paid,
                    COALESCE(SUM(GREATEST(pu.totalPurchase - COALESCE(pp.paid, 0), 0)), 0) AS debt,
                    COUNT(DISTINCT CASE WHEN pu.totalPurchase - COALESCE(pp.paid, 0) > 0.005 THEN pu.providerId END) AS providersWithDebt
@@ -137,15 +143,30 @@ class dashboardModel {
             GROUP BY day
             ORDER BY day ASC`;
 
+        const realPurchasesHistorySql = `
+            SELECT DATE_FORMAT(pu.date, '%Y-%m-%d') AS day,
+                   SUM(pu.totalPurchase + COALESCE(pu.expensesTotal, 0)) AS total
+            FROM ${table(Purchase)} pu
+            WHERE pu.deleted = 0 ${sqlDateFilter('pu.date', range.startDate, range.endDate)}
+            GROUP BY day
+            ORDER BY day ASC`;
+
+        const operatingExpensesSql = `
+            SELECT COALESCE(SUM(oe.dolarValue), 0) AS totalOperatingExpenses
+            FROM ${table(OperatingExpense)} oe
+            WHERE oe.deleted = 0 ${sqlDateFilter('oe.date', range.startDate, range.endDate)}`;
+
         const [
-            [sales], [purchases], [profit], salesHistory, purchasesHistory,
+            [sales], [purchases], [profit], [operatingExpensesRow], salesHistory, purchasesHistory, realPurchasesHistory,
             totalClients, totalProviders, lowStockProductsCount, topSellingProducts
         ] = await Promise.all([
             select(salesSql),
             select(purchasesSql),
             select(profitSql),
+            select(operatingExpensesSql),
             select(historySql(Sale, 's', 'totalSale')),
             select(historySql(Purchase, 'pu', 'totalPurchase')),
+            select(realPurchasesHistorySql),
             Client.count({ where: { deleted: 0 } }),
             Provider.count({ where: { deleted: 0 } }),
             dashboardModel.countLowStockProducts(),
@@ -155,6 +176,8 @@ class dashboardModel {
         const revenue = toNumber(profit.revenue);
         const costOfGoodsSold = toNumber(profit.costOfGoodsSold);
         const totalProfit = toNumber(revenue - costOfGoodsSold);
+        const totalOperatingExpenses = toNumber(operatingExpensesRow?.totalOperatingExpenses);
+        const netProfit = toNumber(totalProfit - totalOperatingExpenses);
 
         return {
             scope: 'admin',
@@ -169,17 +192,24 @@ class dashboardModel {
                 totalPendingPayments: toNumber(sales.pending),
                 // Compras y cuentas por pagar
                 totalPurchasesAmount: toNumber(purchases.totalPurchases),
+                totalPurchaseExpenses: toNumber(purchases.totalExpenses),
+                totalRealPurchasesAmount: toNumber(purchases.totalRealPurchases),
                 totalPaymentsProviderAmount: toNumber(purchases.paid),
                 totalDebt: toNumber(purchases.debt),
                 pendingProvidersCount: Number(purchases.providersWithDebt),
-                // Ganancia bruta = ingresos − costo de lo vendido
+                // Ganancia bruta = ingresos − costo de lo vendido; ganancia neta = bruta − gastos operativos
                 costOfGoodsSold,
                 totalProfit,
                 profitMargin: revenue > 0 ? toNumber((totalProfit / revenue) * 100) : 0,
+                totalOperatingExpenses,
+                netProfit,
+                netMargin: revenue > 0 ? toNumber((netProfit / revenue) * 100) : 0,
                 salesData: salesHistory.map(h => toNumber(h.total)),
                 salesDates: salesHistory.map(h => h.day),
                 purchasesData: purchasesHistory.map(h => toNumber(h.total)),
-                purchasesDates: purchasesHistory.map(h => h.day)
+                purchasesDates: purchasesHistory.map(h => h.day),
+                realPurchasesData: realPurchasesHistory.map(h => toNumber(h.total)),
+                realPurchasesDates: realPurchasesHistory.map(h => h.day)
             },
             topSellingProducts
         };

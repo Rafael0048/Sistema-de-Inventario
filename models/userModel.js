@@ -68,12 +68,12 @@ class userModel {
     const user = await User.findOne({ where: { userName, deleted: 0 } });
     // Mismo mensaje para usuario inexistente y contraseña incorrecta (evita enumerar usuarios)
     if (!user || !(await bcrypt.compare(password, user.password))) {
-      throw createError(400, 'Credenciales inválidas');
+      throw createError(401, 'Credenciales inválidas');
     }
     const token = jwt.sign(
       { userId: user.userId, userName: user.userName, role: user.role },
       process.env.JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: process.env.JWT_EXPIRES_IN || '8h' }
     );
     return {
       user: {

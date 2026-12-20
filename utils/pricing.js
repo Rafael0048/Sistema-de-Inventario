@@ -23,6 +23,9 @@ function computePricing(product, lots = []) {
     String(b.date || '').localeCompare(String(a.date || '')) || Number(b.lotId) - Number(a.lotId)
   )[0];
   const lastCost = latestLot ? roundMoney(latestLot.price) : null;
+  const lastBaseCost = latestLot
+    ? roundMoney(latestLot.basePrice !== null && latestLot.basePrice !== undefined ? latestLot.basePrice : latestLot.price)
+    : null;
 
   const costs = [averageCost, lastCost].filter(cost => cost !== null);
   const baseCost = costs.length ? Math.max(...costs) : null;
@@ -43,6 +46,7 @@ function computePricing(product, lots = []) {
     stockValue: roundMoney(stockCost),
     averageCost,
     lastCost,
+    lastBaseCost,
     baseCost,
     marginPercent,
     recommendedPrice,

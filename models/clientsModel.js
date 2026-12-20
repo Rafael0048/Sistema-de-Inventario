@@ -1,6 +1,8 @@
 const sequelize  = require('../db.js');
 const { paginate } = require('../utils/pagination.js');
 const {DataTypes, Op} = require('sequelize');
+const createError = require('http-errors');
+const { requireString, toPositiveInt } = require('../utils/validation.js');
 const Client = sequelize.define('Client',{
     name : {
         type: DataTypes.STRING,
@@ -31,19 +33,34 @@ const Client = sequelize.define('Client',{
 },{allowNull: false, timestamps: false});
 
 // Solo estos campos se pueden escribir desde la API (evita tocar clientId o deleted)
-const pickClientFields = ({ name, lastName, phone, identification }) => ({ name, lastName, phone, identification });
+const pickClientFields = (data = {}, { partial = false } = {}) => {
+    const fields = {};
+    if (!partial || data.name !== undefined) fields.name = requireString(data.name, 'Nombre');
+    if (!partial || data.lastName !== undefined) fields.lastName = requireString(data.lastName, 'Apellido');
+    if (!partial || data.identification !== undefined) fields.identification = requireString(data.identification, 'Identificación');
+    if (data.phone !== undefined) fields.phone = data.phone === null || data.phone === '' ? null : String(data.phone).trim();
+    return fields;
+};
 
 class clientsModel{
-    static async getClients(clientId, query){
+    static async getClients(clientId, query = {}){
         try{
+            if (clientId) {
+                const id = toPositiveInt(clientId, 'clientId');
+                const client = await Client.findOne({ where: { clientId: id, deleted: 0 } });
+                if (!client) throw createError(404, 'Cliente no encontrado');
+                return client;
+            }
 
             const search = query.search || '';
-            const whereCondition = {}
+            const whereCondition = { deleted: 0 };
             if(search){
-                whereCondition.name = {[Op.like]: `%${search}%`}
+                whereCondition[Op.or] = [
+                    { name: { [Op.like]: `%${search}%` } },
+                    { lastName: { [Op.like]: `%${search}%` } },
+                    { identification: { [Op.like]: `%${search}%` } }
+                ];
             }
-        
-            whereCondition.deleted = 0
 
               const result = await  Client.findAndCountAll({
                 where: whereCondition,
@@ -68,8 +85,10 @@ class clientsModel{
         
      static async updateClient(clientId, clientData){
         try{
-                        const result = await Client.update(pickClientFields(clientData), {where: {clientId, deleted: 0}});
-            return result;
+            const id = toPositiveInt(clientId, 'clientId');
+            const [updated] = await Client.update(pickClientFields(clientData, { partial: true }), {where: {clientId: id, deleted: 0}});
+            if (!updated) throw createError(404, 'Cliente no encontrado');
+            return [updated];
         }catch(error){
             
             throw error;
@@ -77,8 +96,10 @@ class clientsModel{
     }
     static async deleteClient(clientId){
         try{
-            const result = await Client.update({deleted:1},{where: {clientId}});
-            return result;
+            const id = toPositiveInt(clientId, 'clientId');
+            const [updated] = await Client.update({deleted:1},{where: {clientId: id, deleted: 0}});
+            if (!updated) throw createError(404, 'Cliente no encontrado');
+            return [updated];
         }catch(error){
             console.log(error)
             throw error;

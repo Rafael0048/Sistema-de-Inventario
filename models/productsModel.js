@@ -11,6 +11,11 @@ const MAX_MARGIN_PERCENT = 1000;
 // Campos de precio y stock mínimo editables desde la API
 function pickPricingFields(data) {
   const fields = {};
+  if (data.taxType !== undefined) {
+    const taxType = String(data.taxType).trim().toUpperCase();
+    if (!['G', 'R', 'A', 'E'].includes(taxType)) throw createError(400, 'taxType debe ser G, R, A o E');
+    fields.taxType = taxType;
+  }
   if (data.salePrice !== undefined) {
     // Vacío o null = sin precio manual (se usa el recomendado)
     fields.salePrice = data.salePrice === '' || data.salePrice === null
@@ -36,6 +41,11 @@ const Product = sequelize.define('Product', {
   name: {
     type: DataTypes.STRING,
     allowNull: false
+  },
+  taxType: {
+    type: DataTypes.STRING(2),
+    allowNull: false,
+    defaultValue: 'G'
   },
   width: {
     type: DataTypes.STRING,
@@ -79,7 +89,12 @@ const Lot = sequelize.define('Lot', {
     primaryKey: true,
     autoIncrement: true
   },
+  // Costo real unitario de compra (costo proveedor + gastos prorrateados por unidad)
   price: { type: DataTypes.DECIMAL(10, 2), allowNull: false },
+  // Costo base unitario cobrado por el proveedor (sin gastos varios)
+  basePrice: { type: DataTypes.DECIMAL(10, 2), allowNull: true },
+  // Gasto vario prorrateado por unidad asignado al lote
+  expensePerUnit: { type: DataTypes.DECIMAL(10, 2), allowNull: false, defaultValue: 0 },
   date: DataTypes.DATEONLY,
   actualQuantity: { type: DataTypes.INTEGER, allowNull: false },
   initialQuantity: { type: DataTypes.INTEGER, allowNull: false },
@@ -127,9 +142,30 @@ const LotMovement = sequelize.define('LotMovement', {
 
 
 class productsModels {
-  static async getProducts(productId, query) {
+  static async getProducts(productId, query = {}) {
     try {
       const { Provider } = sequelize.models;
+      if (productId) {
+        const id = toPositiveInt(productId, 'productId');
+        const product = await Product.findOne({
+          where: { productId: id, deleted: 0 },
+          include: [{
+            model: Lot,
+            as: 'lot',
+            include: [{
+              model: Provider,
+              as: 'provider',
+              attributes: ['name']
+            }],
+            required: false,
+            where: { deleted: 0 }
+          }]
+        });
+        if (!product) throw createError(404, 'Producto no encontrado');
+        await productsModels.attachPricing([product]);
+        return product;
+      }
+
       const search = query.search || '';
       const whereCondition = {}
       if(search){
@@ -175,7 +211,7 @@ class productsModels {
   static async lotsByProduct(productIds, transaction) {
     const lots = await Lot.findAll({
       where: { productId: productIds, deleted: 0 },
-      attributes: ['lotId', 'productId', 'price', 'actualQuantity', 'date'],
+      attributes: ['lotId', 'productId', 'price', 'basePrice', 'expensePerUnit', 'actualQuantity', 'date'],
       raw: true,
       transaction
     });
@@ -235,6 +271,8 @@ class productsModels {
     const providerId = toPositiveInt(stockData.providerId, 'providerId');
     const quantity = toPositiveInt(stockData.initialQuantity ?? stockData.quantity, 'Cantidad');
     const price = toNonNegativeNumber(stockData.price, 'Precio');
+    const basePrice = toNonNegativeNumber(stockData.basePrice, 'Costo base', { required: false }) ?? price;
+    const expensePerUnit = toNonNegativeNumber(stockData.expensePerUnit, 'Gasto por unidad', { required: false }) ?? 0;
     const date = validateDate(stockData.date, 'Fecha', { required: false });
     const userId = stockData.userId;
 
@@ -249,6 +287,8 @@ class productsModels {
         initialQuantity: quantity,
         actualQuantity: quantity,
         price,
+        basePrice,
+        expensePerUnit,
         date,
         status: 'Disponible',
         providerId

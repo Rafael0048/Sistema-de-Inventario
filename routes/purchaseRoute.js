@@ -10,7 +10,7 @@ router.use(onlyAdmin);
 
 router.get('/:id?', async function(req, res) {
     try{
-        const purchases = await purchaseController.getPurchases(req.query);
+        const purchases = await purchaseController.getPurchases(req.params.id, req.query);
         res.send(purchases);
     } catch (error) {
         sendError(res, error, 'Error al obtener compras');

@@ -94,8 +94,8 @@ test('flujo completo de inventario', async (t) => {
     assert.equal(res.status, 409, 'nombre de usuario duplicado');
   });
 
-  await t.test('permisos: el Vendedor no accede a compras, reportes ni usuarios', async () => {
-    for (const path of ['/compras', '/reportes/inventario', '/usuarios', '/ventas']) {
+  await t.test('permisos: el Vendedor no accede a compras, gastos, caja, reportes ni usuarios', async () => {
+    for (const path of ['/compras', '/gastos', '/caja/activa', '/reportes/inventario', '/reportes/compras-gastos', '/reportes/gastos-operativos', '/usuarios', '/ventas']) {
       assert.equal((await seller('GET', path)).status, 403, path);
     }
     assert.equal((await seller('GET', '/productos')).status, 200);
@@ -249,6 +249,143 @@ test('flujo completo de inventario', async (t) => {
     assert.equal(res.data.partial, true, '2 unidades del bloque ya se vendieron a crédito');
     assert.equal((await productStock(ids.bloque)).stock, 0);
     assert.equal((await admin('POST', `/compras/undo/${ids.purchaseId}`)).status, 409);
+  });
+
+  await t.test('grupos de gastos varios: CRUD y aplicación al costo real de compra', async () => {
+    // Crear grupo "Grupo gastos Valencia"
+    let res = await admin('POST', '/gastos', {
+      name: 'Grupo gastos Valencia',
+      description: 'Traslado desde Valencia',
+      items: [
+        { description: 'Peaje San Antonio', amount: 100 },
+        { description: 'Descarga del camión', amount: 60 },
+      ],
+    });
+    assert.equal(res.status, 200);
+    ids.expenseGroupId = res.data.expenseGroupId;
+    assert.equal(res.data.totalAmount, 160);
+    assert.equal(res.data.items.length, 2);
+
+    // Crear producto limpio para verificar precio real
+    res = await admin('POST', '/productos', { name: 'Cemento', width: '1', height: '1', length: '1', marginPercent: 30 });
+    assert.equal(res.status, 200);
+    const products = (await admin('GET', '/productos?itemsPerPage=-1')).data.rows;
+    ids.cemento = products.find(p => p.name === 'Cemento').productId;
+
+    // Compra con grupo aplicado a Cemento (100 uds a $10) y excluido de Teja (10 uds a $5)
+    // Total gastos $160 / 100 uds = $1.60/ud -> Cemento real = $11.60, Teja real = $5.00
+    res = await admin('POST', '/compras', {
+      providerId: ids.providerId,
+      date: today,
+      dolarValue: 0,
+      expenseGroupId: ids.expenseGroupId,
+      items: [
+        { productId: ids.cemento, quantity: 100, price: 10, applyExpenses: true },
+        { productId: ids.teja, quantity: 10, price: 5, applyExpenses: false },
+      ],
+    });
+    assert.equal(res.status, 200);
+    ids.expensePurchaseId = res.data.purchaseId;
+    assert.equal(Number(res.data.totalPurchase), 1050, 'deuda al proveedor solo por mercancía');
+    assert.equal(Number(res.data.expensesTotal), 160);
+    assert.equal(Number(res.data.totalRealCost), 1210);
+    assert.equal(res.data.expenseGroupName, 'Grupo gastos Valencia');
+    assert.equal(res.data.expenses.length, 2);
+
+    const [cementoLot] = await lotsOf(ids.cemento);
+    assert.equal(Number(cementoLot.basePrice), 10);
+    assert.equal(Number(cementoLot.expensePerUnit), 1.6);
+    assert.equal(Number(cementoLot.price), 11.6, 'el lote guarda el precio real de compra');
+
+    const cementoPricing = await productStock(ids.cemento);
+    assert.equal(cementoPricing.lastBaseCost, 10);
+    assert.equal(cementoPricing.baseCost, 11.6);
+    assert.equal(cementoPricing.recommendedPrice, 15.08, '11.60 × 1.30 = 15.08');
+
+    // Editar compra cambiando gastos a $200 sobre las mismas 100 unidades -> $2.00/ud -> $12.00 real
+    res = await admin('PUT', `/compras/${ids.expensePurchaseId}`, {
+      expenses: [{ description: 'Flete ajustado', amount: 200 }],
+      expenseGroupId: null,
+      expenseGroupName: 'Flete directo',
+    });
+    assert.equal(res.status, 200);
+    assert.equal(Number(res.data.expensesTotal), 200);
+    const [updatedCementoLot] = await lotsOf(ids.cemento);
+    assert.equal(Number(updatedCementoLot.price), 12);
+    assert.equal(Number(updatedCementoLot.expensePerUnit), 2);
+    assert.equal((await productStock(ids.cemento)).recommendedPrice, 15.6);
+
+    // Dashboard: diferencia entre compras directas ($1050) y gastos totales ($1250 = $1050 + $200)
+    const dash = (await admin('GET', '/dashboard')).data;
+    assert.equal(dash.kpis.totalPurchasesAmount, 1050);
+    assert.equal(dash.kpis.totalPurchaseExpenses, 200);
+    assert.equal(dash.kpis.totalRealPurchasesAmount, 1250);
+    assert.ok(dash.kpis.realPurchasesData.length > 0);
+
+    // Eliminar grupo de gastos no afecta compras ya registradas
+    assert.equal((await admin('DELETE', `/gastos/${ids.expenseGroupId}`)).status, 200);
+    assert.equal((await admin('GET', `/gastos/${ids.expenseGroupId}`)).status, 404);
+  });
+
+  await t.test('caja, gastos operativos y reportes mejorados', async () => {
+    // Abrir caja con $100 y Bs. 1000
+    let res = await admin('POST', '/caja/abrir', { openingUsd: 100, openingVes: 1000, notes: 'Turno prueba' });
+    assert.equal(res.status, 200);
+    ids.cashSessionId = res.data.session.sessionId;
+
+    // No se puede abrir una segunda caja mientras hay una abierta
+    assert.equal((await admin('POST', '/caja/abrir', { openingUsd: 50 })).status, 409);
+
+    // Registrar gasto operativo de $20
+    res = await admin('POST', '/caja/gastos-operativos', {
+      category: 'Servicios',
+      description: 'Electricidad local',
+      method: 'Efectivo USD',
+      dolarValue: 20,
+      bsValue: 730,
+      date: today,
+    });
+    assert.equal(res.status, 200);
+    ids.operatingExpenseId = res.data.expenseId;
+    assert.equal(res.data.sessionId, ids.cashSessionId);
+
+    // Registrar retiro manual de $10
+    res = await admin('POST', '/caja/movimientos', {
+      type: 'RETIRO',
+      method: 'Efectivo USD',
+      dolarValue: 10,
+      motive: 'Compra de papelería',
+    });
+    assert.equal(res.status, 200);
+
+    // Verificar reportes nuevos y pagos con gastos
+    const compGastos = (await admin('GET', '/reportes/compras-gastos')).data;
+    assert.equal(compGastos.totals.directTotal, 1050);
+    assert.equal(compGastos.totals.expensesTotal, 200);
+    assert.equal(compGastos.totals.realTotal, 1250);
+
+    const gastosOp = (await admin('GET', '/reportes/gastos-operativos?category=Servicios')).data;
+    assert.equal(gastosOp.totals.dolarValue, 20);
+    assert.equal(gastosOp.rows[0].description, 'Electricidad local');
+
+    const pagosGastos = (await admin('GET', '/reportes/pagos?type=gastos')).data;
+    assert.equal(pagosGastos.totals.operatingExpenses, 20);
+    assert.equal(pagosGastos.rows[0].type, 'Gasto operativo');
+
+    // Dashboard incluye gastos operativos y ganancia neta
+    const dash = (await admin('GET', '/dashboard')).data;
+    assert.equal(dash.kpis.totalOperatingExpenses, 20);
+    assert.equal(dash.kpis.netProfit, dash.kpis.totalProfit - 20);
+
+    // Cerrar caja y verificar diferencia
+    const active = (await admin('GET', '/caja/activa')).data;
+    const closeRes = await admin('POST', `/caja/${ids.cashSessionId}/cerrar`, {
+      countedUsd: active.summary.expectedUsd - 5,
+      countedVes: active.summary.expectedVes,
+    });
+    assert.equal(closeRes.status, 200);
+    assert.equal(closeRes.data.session.status, 'Cerrada');
+    assert.equal(Number(closeRes.data.session.differenceUsd), -5);
   });
 
   await t.test('usuarios: editar, cambiar contraseña y bloquear al eliminado', async () => {

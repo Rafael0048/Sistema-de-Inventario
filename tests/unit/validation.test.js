@@ -24,13 +24,50 @@ test('pickPaymentFields descarta campos extra y deduce la tasa', () => {
     method: 'Efectivo', dolarValue: 10, bsValue: 365, status: 'Confirmado', date: '2026-11-22',
     saleId: 99, paymentId: 5, deleted: 0,
   });
-  assert.deepEqual(payment, { method: 'Efectivo', dolarValue: 10, bsValue: 365, status: 'Confirmado', date: '2026-11-22', exchangeRate: 36.5 });
+  assert.deepEqual(payment, { method: 'Efectivo', dolarValue: 10, bsValue: 365, status: 'Confirmado', date: '2026-11-22', currency: null, exchangeRate: 36.5 });
   expect400(() => pickPaymentFields({ method: 'Efectivo', dolarValue: 1, status: 'Parcial', date: '2026-11-22' }), /status/);
   expect400(() => pickPaymentFields({ dolarValue: 1, status: 'Confirmado', date: '2026-11-22' }), /method/);
 });
 
 test('pickPaymentFields parcial solo incluye lo enviado', () => {
   assert.deepEqual(pickPaymentFields({ status: 'Pendiente' }, { partial: true }), { status: 'Pendiente' });
+});
+
+test('pickPaymentFields convierte pagos EUR a USD equivalente con la tasa aportada', () => {
+  const payment = pickPaymentFields({
+    method: 'Efectivo EUR',
+    currencyAmount: 100,
+    currencyToUsdRate: 1.08,
+    exchangeRate: 36.5,
+    status: 'Confirmado',
+    date: '2026-11-22',
+  });
+  assert.equal(payment.currency, 'EUR');
+  assert.equal(payment.currencyAmount, 100);
+  assert.equal(payment.dolarValue, 108);
+  assert.equal(payment.bsValue, 3942);
+});
+
+test('pickPaymentFields calcula pagos en VES y rechaza pagos sin tasa válida', () => {
+  const payment = pickPaymentFields({
+    method: 'Efectivo Bs',
+    currencyAmount: 365,
+    currencyToUsdRate: 1 / 36.5,
+    exchangeRate: 36.5,
+    status: 'Confirmado',
+    date: '2026-11-22',
+  });
+  assert.equal(payment.currency, 'VES');
+  assert.equal(payment.dolarValue, 10);
+  assert.equal(payment.bsValue, 365);
+
+  expect400(() => pickPaymentFields({
+    method: 'Efectivo Bs',
+    currencyAmount: 365,
+    dolarValue: 10,
+    status: 'Confirmado',
+    date: '2026-11-22',
+  }), /tasa VES\/USD/);
 });
 
 test('toPositiveInt y validateDate', () => {

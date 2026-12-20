@@ -14,14 +14,31 @@ let providerRouter = require('./routes/providerRoute')
 let purchaseRouter = require('./routes/purchaseRoute')
 let dashboardRouter = require('./routes/dashboardRoute')
 let reportsRouter = require('./routes/reportsRoute')
+let fiscalRouter = require('./routes/fiscalRoute')
+let expenseGroupRouter = require('./routes/expenseGroupRoute')
+let cashRouter = require('./routes/cashRoute')
 const authRoute = require('./routes/verificationToken')
 var app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-XSS-Protection', '0');
+  next();
+});
 
 // view engine setup
 
 
 app.use(logger('dev'));
-app.use(express.json());
+const defaultJson = express.json();
+app.use((req, res, next) => {
+  if (req.method === 'POST' && /^\/fiscal\/documents\/\d+\/artifacts\/?$/.test(req.path)) {
+    return next();
+  }
+  return defaultJson(req, res, next);
+});
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -45,10 +62,13 @@ app.use(authRoute)
 app.use('/productos', productsRouter);
 app.use('/clientes', clientsRouter);
 app.use('/compras', purchaseRouter);
+app.use('/gastos', expenseGroupRouter);
+app.use('/caja', cashRouter);
 app.use('/ventas',salesRouter)
 app.use('/proveedores', providerRouter)
 app.use('/dashboard', dashboardRouter)
 app.use('/reportes', reportsRouter)
+app.use('/fiscal', fiscalRouter)
 // catch 404 and forward to error handler
 app.use(function(req, res, next) {
   next(createError(404));

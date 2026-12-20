@@ -1,6 +1,9 @@
 const sequelize  = require('../db.js');
 const { paginate } = require('../utils/pagination.js');
 const {DataTypes, Op} = require('sequelize');
+const createError = require('http-errors');
+const { requireString, toPositiveInt } = require('../utils/validation.js');
+const { validateRif } = require('../utils/fiscalFormat.js');
 const Provider = sequelize.define('Provider',{
     name : {
         type: DataTypes.STRING,
@@ -20,6 +23,10 @@ const Provider = sequelize.define('Provider',{
         type: DataTypes.STRING,
         allowNull: false
     },
+    rif: {
+        type: DataTypes.STRING(20),
+        allowNull: true
+    },
     deleted : {
         type : DataTypes.BOOLEAN,
         defaultValue : 0,
@@ -29,21 +36,37 @@ const Provider = sequelize.define('Provider',{
 },{allowNull: false, timestamps: false});
 
 // Solo estos campos se pueden escribir desde la API (evita tocar providerId o deleted)
-const pickProviderFields = ({ name, phone, direction }) => ({ name, phone, direction });
+const pickProviderFields = (data = {}, { partial = false } = {}) => {
+    const fields = {};
+    if (!partial || data.name !== undefined) fields.name = requireString(data.name, 'Nombre');
+    if (!partial || data.direction !== undefined) fields.direction = requireString(data.direction, 'Dirección');
+    if (data.phone !== undefined) fields.phone = data.phone === null || data.phone === '' ? null : String(data.phone).trim();
+    if (data.rif !== undefined) fields.rif = data.rif ? validateRif(data.rif, 'RIF del proveedor') : null;
+    return fields;
+};
 
 class providerModel{
-    static async getProvider(providerId, query){
+    static async getProvider(providerId, query = {}){
         try{
             const { Purchase, ProviderPayment,PurchaseMovement } = sequelize.models;
-            const search = query.search || '';
-
-            const whereCondition = {}
-            if(search){
-
-                whereCondition.name =  { [Op.like]: `%${search}%` } 
+            if (providerId) {
+                const id = toPositiveInt(providerId, 'providerId');
+                const provider = await Provider.findOne({
+                    where: { providerId: id, deleted: 0 },
+                    include: [{ model: Purchase, as: 'purchases' }]
+                });
+                if (!provider) throw createError(404, 'Proveedor no encontrado');
+                return provider;
             }
-            whereCondition.deleted = 0
-      
+
+            const search = query.search || '';
+            const whereCondition = { deleted: 0 };
+            if(search){
+                whereCondition[Op.or] = [
+                    { name: { [Op.like]: `%${search}%` } },
+                    { rif: { [Op.like]: `%${search}%` } }
+                ];
+            }
 
               const result = await  Provider.findAndCountAll({
         distinct: true,
@@ -73,16 +96,20 @@ class providerModel{
         
      static async updateProvider(providerId, providerData){
         try{
-            const result = await Provider.update(pickProviderFields(providerData), {where: {providerId, deleted: 0}});
-            return result;
+            const id = toPositiveInt(providerId, 'providerId');
+            const [updated] = await Provider.update(pickProviderFields(providerData, { partial: true }), {where: {providerId: id, deleted: 0}});
+            if (!updated) throw createError(404, 'Proveedor no encontrado');
+            return [updated];
         }catch(error){
             throw error;
         }
     }
     static async deleteProvider(providerId){
         try{
-            const result = await Provider.update({deleted:1}, {where: {providerId}});
-            return result;
+            const id = toPositiveInt(providerId, 'providerId');
+            const [updated] = await Provider.update({deleted:1}, {where: {providerId: id, deleted: 0}});
+            if (!updated) throw createError(404, 'Proveedor no encontrado');
+            return [updated];
         }catch(error){
             throw error;
         }

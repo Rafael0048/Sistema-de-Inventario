@@ -1,4 +1,5 @@
 const createError = require('http-errors');
+const { CURRENCIES, currencyForMethod } = require('./paymentMethods.js');
 
 const PAYMENT_STATUSES = ['Pendiente', 'Confirmado'];
 const PAYMENT_ANNULLED = 'Anulado';
@@ -82,8 +83,10 @@ function pickPaymentFields(data, { partial = false } = {}) {
   const payment = {};
   const required = !partial;
   if (!partial || data.method !== undefined) payment.method = requireString(data.method, 'method');
+  const hasCurrencyAmount = data.currencyAmount !== undefined && data.currencyAmount !== null && data.currencyAmount !== '';
+  const hasCurrencyRate = data.currencyToUsdRate !== undefined && data.currencyToUsdRate !== null && data.currencyToUsdRate !== '';
   if (!partial || data.dolarValue !== undefined) {
-    payment.dolarValue = toNonNegativeNumber(data.dolarValue, 'dolarValue', { required });
+    payment.dolarValue = toNonNegativeNumber(data.dolarValue, 'dolarValue', { required: required && !hasCurrencyAmount });
   }
   if (!partial || data.bsValue !== undefined) {
     payment.bsValue = toNonNegativeNumber(data.bsValue, 'bsValue', { required: false }) ?? 0;
@@ -91,12 +94,70 @@ function pickPaymentFields(data, { partial = false } = {}) {
   if (!partial || data.status !== undefined) payment.status = oneOf(data.status, 'status', PAYMENT_STATUSES);
   if (!partial || data.date !== undefined) payment.date = validateDate(data.date, 'date', { required });
 
-  // Tasa Bs/USD del pago: la enviada o, si falta, la que resulta de Bs ÷ USD
+  // Moneda en que se recibió el pago (define el IGTF): la enviada o la del método de pago
+  if (data.currency !== undefined && data.currency !== null && data.currency !== '') {
+    payment.currency = oneOf(data.currency, 'currency', CURRENCIES);
+  } else if (payment.method !== undefined) {
+    payment.currency = currencyForMethod(payment.method);
+  }
+
+  // Tasa Bs/USD del pago: la enviada o, si falta, la que resulta de Bs ÷ USD.
   if (data.exchangeRate !== undefined && data.exchangeRate !== null && data.exchangeRate !== '') {
     const rate = toNonNegativeNumber(data.exchangeRate, 'exchangeRate');
     payment.exchangeRate = rate > 0 ? rate : null;
-  } else if (!partial && payment.dolarValue > 0 && payment.bsValue > 0) {
+  } else if (!partial && Number(payment.dolarValue) > 0 && Number(payment.bsValue) > 0) {
     payment.exchangeRate = Math.round((payment.bsValue / payment.dolarValue) * 10000) / 10000;
+  }
+
+  if (payment.currency === 'USD') {
+    if (hasCurrencyAmount) {
+      payment.currencyAmount = toNonNegativeNumber(data.currencyAmount, 'currencyAmount');
+      payment.dolarValue = payment.currencyAmount;
+    } else if (!partial && payment.dolarValue !== undefined) {
+      payment.currencyAmount = payment.dolarValue;
+    }
+    payment.currencyToUsdRate = 1;
+    if (data.bsValue === undefined && Number(payment.exchangeRate) > 0) {
+      payment.bsValue = Math.round(payment.dolarValue * payment.exchangeRate * 100) / 100;
+    }
+  } else if (payment.currency === 'VES') {
+    const amount = hasCurrencyAmount
+      ? toNonNegativeNumber(data.currencyAmount, 'currencyAmount')
+      : (payment.bsValue !== undefined ? payment.bsValue : undefined);
+    if (amount !== undefined) payment.currencyAmount = amount;
+    const exchangeRate = Number(payment.exchangeRate) || (
+      Number(payment.dolarValue) > 0 && Number(payment.bsValue) > 0
+        ? Number(payment.bsValue) / Number(payment.dolarValue)
+        : 0
+    );
+    if (!partial && (!Number.isFinite(amount) || amount <= 0)) {
+      throw createError(400, 'El monto recibido en VES debe ser mayor que 0');
+    }
+    if (!partial && exchangeRate <= 0) {
+      throw createError(400, 'Se requiere una tasa VES/USD válida para registrar un pago en bolívares');
+    }
+    if (exchangeRate > 0) {
+      payment.currencyToUsdRate = 1 / exchangeRate;
+      if (amount !== undefined) {
+        payment.dolarValue = Math.round((amount / exchangeRate) * 100) / 100;
+        payment.bsValue = amount;
+      }
+    }
+  } else if (payment.currency === 'EUR' || payment.currency === 'CRIPTO') {
+    if (hasCurrencyAmount || hasCurrencyRate) {
+      if (!hasCurrencyAmount || !hasCurrencyRate) {
+        throw createError(400, 'currencyAmount y currencyToUsdRate son obligatorios para pagos en EUR o cripto');
+      }
+      payment.currencyAmount = toNonNegativeNumber(data.currencyAmount, 'currencyAmount');
+      payment.currencyToUsdRate = toNonNegativeNumber(data.currencyToUsdRate, 'currencyToUsdRate');
+      if (payment.currencyToUsdRate <= 0) throw createError(400, 'currencyToUsdRate debe ser mayor que 0');
+      payment.dolarValue = Math.round(payment.currencyAmount * payment.currencyToUsdRate * 100) / 100;
+      if (Number(payment.exchangeRate) > 0) {
+        payment.bsValue = Math.round(payment.dolarValue * payment.exchangeRate * 100) / 100;
+      }
+    } else if (!partial) {
+      throw createError(400, 'Indique el monto en moneda extranjera y su equivalente en USD');
+    }
   }
   return payment;
 }

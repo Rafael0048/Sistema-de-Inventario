@@ -1,14 +1,14 @@
 const { withContext } = require('../utils/httpResponses.js');
-const {purchaseModel} = require('../models/purchaseModel.js');
+const { purchaseModel } = require('../models/purchaseModel.js');
 class purchaseController {
-    static async getPurchases(query) {
+    static async getPurchases(purchaseId, query) {
         try {
-            const purchases = await purchaseModel.getPurchases(query);
+            const purchases = await purchaseModel.getPurchases(purchaseId, query);
             return purchases;
         } catch (error) {
             throw withContext('Error al obtener compras', error);
         }
-     }  
+     }
      static async createPurchase(purchaseData) {
         try {
             const purchase = await purchaseModel.createPurchase(purchaseData);

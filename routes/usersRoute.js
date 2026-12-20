@@ -5,6 +5,23 @@ const verificationToken = require('./verificationToken.js');
 const { onlyAdmin, ROLES } = require('./requireRole.js');
 const { sendError } = require('../utils/httpResponses.js');
 
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 15;
+const loginAttempts = new Map();
+
+function loginRateLimiter(req, res, next) {
+    if (process.env.NODE_ENV === 'test') return next();
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const recent = (loginAttempts.get(ip) || []).filter(ts => now - ts < LOGIN_WINDOW_MS);
+    if (recent.length >= LOGIN_MAX_ATTEMPTS) {
+        return res.status(429).send({ message: 'Demasiados intentos de inicio de sesión. Intente más tarde.' });
+    }
+    recent.push(now);
+    loginAttempts.set(ip, recent);
+    next();
+}
+
 // Si no hay ningún usuario activo se permite crear el primero (siempre como Administrador).
 // En cualquier otro caso, registrar usuarios requiere sesión de Administrador.
 async function allowFirstUserOrAdmin(req, res, next) {
@@ -28,7 +45,7 @@ router.post('/register', allowFirstUserOrAdmin, async function(req, res) {
         sendError(res, error, 'Error al registrar usuario');
     }
 })
-router.post('/login', async function(req, res) {
+router.post('/login', loginRateLimiter, async function(req, res) {
     try{
         const result = await userController.loginUser(req.body);
         res.send({message: 'Usuario logueado correctamente', user: result.user, token: result.token, });

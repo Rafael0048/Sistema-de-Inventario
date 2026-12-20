@@ -4,17 +4,21 @@ const {DataTypes, Op} = require('sequelize');
 const createError = require('http-errors');
 const {Provider} = require('./providerModel.js')
 const {Product, Lot, LotMovement} = require('./productsModel.js')
+const { ExpenseGroup, ExpenseGroupItem } = require('./expenseGroupModel.js');
 const {
   PAYMENT_ANNULLED,
   toPositiveInt,
   toNonNegativeNumber,
   validateDate,
-  validateItems,
   roundMoney,
-  itemsTotal,
   pickPaymentFields,
   assertActiveProducts
 } = require('../utils/validation.js');
+const {
+  validateExpenseItems,
+  validatePurchaseItems,
+  allocatePurchaseExpenses
+} = require('../utils/purchaseExpenses.js');
 
 const ProviderPayment = sequelize.define('ProviderPayment',{
     providerPaymentId : {
@@ -73,6 +77,17 @@ const Purchase = sequelize.define('Purchase',{
     date : {
         type: DataTypes.DATE,
         allowNull: false},
+    supplierInvoiceNumber: { type: DataTypes.STRING(40), allowNull: true },
+    supplierControlNumber: { type: DataTypes.STRING(40), allowNull: true },
+    supplierInvoiceDate: { type: DataTypes.STRING(8), allowNull: true },
+    taxableBase: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
+    taxAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
+    deductibleTaxAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
+    nonDeductibleTaxAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
+    expenseGroupId: { type: DataTypes.INTEGER, allowNull: true },
+    expenseGroupName: { type: DataTypes.STRING, allowNull: true },
+    expensesTotal: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
+    totalRealCost: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
     status : {
         type: DataTypes.STRING,
         allowNull: false
@@ -106,16 +121,79 @@ const PurchaseMovement = sequelize.define('PurchaseMovement',{
         type: DataTypes.INTEGER,
         allowNull: false
     },
+    unitPrice : {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: true
+    },
+    expensePerUnit : {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: false,
+        defaultValue: 0
+    },
+    realUnitPrice : {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: true
+    },
+    applyExpenses : {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true
+    },
     subTotal : {
         type: DataTypes.DECIMAL(12, 2),
         allowNull: false
     }
 }, { timestamps: false });
 
+const PurchaseExpense = sequelize.define('PurchaseExpense', {
+    purchaseExpenseId: {
+        type: DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+    },
+    purchaseId: {
+        type: DataTypes.INTEGER,
+        allowNull: false
+    },
+    description: {
+        type: DataTypes.STRING,
+        allowNull: false
+    },
+    amount: {
+        type: DataTypes.DECIMAL(12, 2),
+        allowNull: false
+    }
+}, { timestamps: false, tableName: 'purchaseexpenses' });
+
 const isAnnulled = (purchase) => purchase.deleted || purchase.status === 'Anulada';
 
 class purchaseModel{
-  static async getPurchases(query) {
+  static async getPurchases(purchaseId, query = {}) {
+    if (purchaseId) {
+      const id = toPositiveInt(purchaseId, 'purchaseId');
+      const purchase = await Purchase.findByPk(id, {
+        include: [{
+          model: PurchaseMovement,
+          as: 'movements',
+          include: [
+            { model: Product, as: 'product' },
+            { model: Lot, as: 'lot' }
+          ]
+        }, {
+          model: Provider,
+          as: 'provider'
+        }, {
+          model: ProviderPayment,
+          as: 'payments'
+        }, {
+          model: PurchaseExpense,
+          as: 'expenses'
+        }]
+      });
+      if (!purchase) throw createError(404, 'Compra no encontrada');
+      return purchase;
+    }
+
     const productSearch = query.product || ''
     const providerSearch = query.provider || ''
     // annulled=true lista las compras anuladas (historial); por defecto, las activas
@@ -152,6 +230,9 @@ class purchaseModel{
       }, {
         model: ProviderPayment,
         as: 'payments'
+      }, {
+        model: PurchaseExpense,
+        as: 'expenses'
       }],
       order: [['purchaseId', 'DESC']],
     });
@@ -170,7 +251,7 @@ class purchaseModel{
     }) || 0;
 
     let newStatus = 'Pendiente';
-    if (totalPaid >= Number(purchase.totalPurchase)) {
+    if (totalPaid + 0.005 >= Number(purchase.totalPurchase)) {
       newStatus = 'Pagado';
     } else if (totalPaid > 0) {
       newStatus = 'Parcial';
@@ -178,16 +259,73 @@ class purchaseModel{
     await purchase.update({ status: newStatus }, { transaction });
   }
 
+  static async resolvePurchaseExpenses(purchaseData, transaction) {
+    const hasGroupId = purchaseData.expenseGroupId !== undefined
+      && purchaseData.expenseGroupId !== null
+      && purchaseData.expenseGroupId !== '';
+
+    if (hasGroupId) {
+      const groupId = toPositiveInt(purchaseData.expenseGroupId, 'expenseGroupId');
+      const group = await ExpenseGroup.findOne({
+        where: { expenseGroupId: groupId, deleted: false },
+        include: [{ model: ExpenseGroupItem, as: 'items' }],
+        transaction
+      });
+      if (!group) throw createError(400, 'El grupo de gastos no existe o fue eliminado');
+
+      const expenses = purchaseData.expenses !== undefined
+        ? validateExpenseItems(purchaseData.expenses, { required: false })
+        : (group.items || []).map(item => ({
+            description: item.description,
+            amount: roundMoney(item.amount)
+          }));
+      const customName = typeof purchaseData.expenseGroupName === 'string' && purchaseData.expenseGroupName.trim()
+        ? purchaseData.expenseGroupName.trim()
+        : null;
+
+      return {
+        expenseGroupId: group.expenseGroupId,
+        expenseGroupName: customName || group.name,
+        expenses
+      };
+    }
+
+    if (purchaseData.expenses !== undefined) {
+      const expenses = validateExpenseItems(purchaseData.expenses, { required: false });
+      const customName = typeof purchaseData.expenseGroupName === 'string' && purchaseData.expenseGroupName.trim()
+        ? purchaseData.expenseGroupName.trim()
+        : null;
+      return {
+        expenseGroupId: null,
+        expenseGroupName: expenses.length > 0 ? customName : null,
+        expenses
+      };
+    }
+
+    return { expenseGroupId: null, expenseGroupName: null, expenses: [] };
+  }
+
   static async createPurchase(purchaseData) {
-    const items = validateItems(purchaseData.items);
+    const items = validatePurchaseItems(purchaseData.items);
     const providerId = toPositiveInt(purchaseData.providerId, 'providerId');
     const date = validateDate(purchaseData.date, 'date');
     const dolarValue = toNonNegativeNumber(purchaseData.dolarValue, 'dolarValue', { required: false }) ?? 0;
     const payment = dolarValue > 0
       ? pickPaymentFields({ ...purchaseData, dolarValue, date })
       : null;
-    const totalPurchase = itemsTotal(items);
     const userId = purchaseData.userId;
+    const supplierInvoiceNumber = purchaseData.supplierInvoiceNumber ? String(purchaseData.supplierInvoiceNumber).trim() : null;
+    const supplierControlNumber = purchaseData.supplierControlNumber ? String(purchaseData.supplierControlNumber).trim() : null;
+    const supplierInvoiceDate = purchaseData.supplierInvoiceDate ? String(purchaseData.supplierInvoiceDate).trim() : null;
+    if (supplierInvoiceNumber && (!supplierControlNumber || !/^\d{8}$/.test(supplierInvoiceDate || ''))) {
+      throw createError(400, 'La factura del proveedor requiere número de control y fecha DDMMAAAA');
+    }
+    const taxAmount = toNonNegativeNumber(purchaseData.taxAmount, 'taxAmount', { required: false }) ?? 0;
+    const deductibleTaxAmount = toNonNegativeNumber(purchaseData.deductibleTaxAmount, 'deductibleTaxAmount', { required: false }) ?? 0;
+    const nonDeductibleTaxAmount = toNonNegativeNumber(purchaseData.nonDeductibleTaxAmount, 'nonDeductibleTaxAmount', { required: false }) ?? 0;
+    if (deductibleTaxAmount + nonDeductibleTaxAmount > taxAmount + 0.01) {
+      throw createError(400, 'El crédito fiscal deducible y no deducible no puede superar el IVA causado');
+    }
 
     const transaction = await sequelize.transaction();
 
@@ -195,13 +333,42 @@ class purchaseModel{
       await purchaseModel.assertActiveProvider(providerId, transaction);
       await assertActiveProducts(Product, items.map(item => item.productId), transaction);
 
+      const resolvedExpenses = await purchaseModel.resolvePurchaseExpenses(purchaseData, transaction);
+      const allocation = allocatePurchaseExpenses(items, resolvedExpenses.expenses);
+      const totalPurchase = allocation.totalPurchase;
+      const taxableBase = purchaseData.taxableBase === undefined
+        ? totalPurchase
+        : toNonNegativeNumber(purchaseData.taxableBase, 'taxableBase');
+
       const purchase = await Purchase.create({
         providerId,
         totalPurchase,
+        expenseGroupId: resolvedExpenses.expenseGroupId,
+        expenseGroupName: resolvedExpenses.expenseGroupName,
+        expensesTotal: allocation.expensesTotal,
+        totalRealCost: allocation.totalRealCost,
+        supplierInvoiceNumber,
+        supplierControlNumber,
+        supplierInvoiceDate,
+        taxableBase,
+        taxAmount,
+        deductibleTaxAmount,
+        nonDeductibleTaxAmount,
         status: 'Pendiente',
         date,
         deleted: false
       }, { transaction });
+
+      if (resolvedExpenses.expenses.length > 0) {
+        await PurchaseExpense.bulkCreate(
+          resolvedExpenses.expenses.map(expense => ({
+            purchaseId: purchase.purchaseId,
+            description: expense.description,
+            amount: expense.amount
+          })),
+          { transaction }
+        );
+      }
 
       if (payment) {
         await ProviderPayment.create({
@@ -212,13 +379,16 @@ class purchaseModel{
       }
       await purchaseModel.refreshPurchaseStatus(purchase, transaction);
 
-      for (const item of items) {
+      for (const item of allocation.items) {
+        // El lote almacena el precio real de compra (costo proveedor + gastos prorrateados)
         const lote = await Lot.create({
           productId: item.productId,
           providerId,
           initialQuantity: item.quantity,
           actualQuantity: item.quantity,
-          price: item.price,
+          price: item.realUnitPrice,
+          basePrice: item.unitPrice,
+          expensePerUnit: item.expensePerUnit,
           status: 'Disponible',
           date
         }, { transaction });
@@ -228,7 +398,11 @@ class purchaseModel{
           productId: item.productId,
           lotId: lote.lotId,
           quantity: item.quantity,
-          subTotal: roundMoney(item.quantity * item.price)
+          unitPrice: item.unitPrice,
+          expensePerUnit: item.expensePerUnit,
+          realUnitPrice: item.realUnitPrice,
+          applyExpenses: item.applyExpenses,
+          subTotal: item.subTotal
         }, { transaction });
 
         await LotMovement.create({
@@ -242,7 +416,13 @@ class purchaseModel{
       }
 
       await transaction.commit();
-      return purchase;
+      return await Purchase.findByPk(purchase.purchaseId, {
+        include: [
+          { model: PurchaseMovement, as: 'movements' },
+          { model: ProviderPayment, as: 'payments' },
+          { model: PurchaseExpense, as: 'expenses' }
+        ]
+      });
     } catch (error) {
       await transaction.rollback();
       throw error;
@@ -250,7 +430,10 @@ class purchaseModel{
   }
 
   static async updatePurchase(purchaseId, purchaseData) {
-    const items = purchaseData.items !== undefined ? validateItems(purchaseData.items) : undefined;
+    const items = purchaseData.items !== undefined ? validatePurchaseItems(purchaseData.items) : undefined;
+    const hasExpenseInput = purchaseData.expenses !== undefined
+      || purchaseData.expenseGroupId !== undefined
+      || purchaseData.expenseGroupName !== undefined;
     const providerId = purchaseData.providerId !== undefined
       ? toPositiveInt(purchaseData.providerId, 'providerId')
       : undefined;
@@ -281,7 +464,23 @@ class purchaseModel{
         await purchaseModel.assertActiveProvider(providerId, transaction);
       }
 
-      // Si no se envían items, los productos de la compra no se tocan
+      const existingExpenses = await PurchaseExpense.findAll({ where: { purchaseId }, transaction });
+      const resolvedExpenses = hasExpenseInput
+        ? await purchaseModel.resolvePurchaseExpenses(purchaseData, transaction)
+        : {
+            expenseGroupId: purchase.expenseGroupId,
+            expenseGroupName: purchase.expenseGroupName,
+            expenses: existingExpenses.map(expense => ({
+              description: expense.description,
+              amount: roundMoney(expense.amount)
+            }))
+          };
+
+      let nextTotalPurchase = Number(purchase.totalPurchase);
+      let nextExpensesTotal = Number(purchase.expensesTotal || 0);
+      let nextTotalRealCost = Number(purchase.totalRealCost || purchase.totalPurchase);
+
+      // Si se envían items, se reconcilian cantidades y se recalcula el costo real con gastos
       if (items) {
         await assertActiveProducts(Product, items.map(item => item.productId), transaction);
         const existingMovements = await PurchaseMovement.findAll({ where: { purchaseId }, transaction });
@@ -298,30 +497,45 @@ class purchaseModel{
           const current = newItemsByProduct.get(item.productId) || {
             productId: item.productId,
             quantity: 0,
-            price: item.price
+            price: item.price,
+            applyExpenses: item.applyExpenses
           };
           current.quantity += item.quantity;
           current.price = item.price;
+          current.applyExpenses = item.applyExpenses;
           newItemsByProduct.set(item.productId, current);
         }
 
+        const allocation = allocatePurchaseExpenses([...newItemsByProduct.values()], resolvedExpenses.expenses);
+        nextTotalPurchase = allocation.totalPurchase;
+        nextExpensesTotal = allocation.expensesTotal;
+        nextTotalRealCost = allocation.totalRealCost;
+
+        const allocatedByProduct = new Map(allocation.items.map(item => [item.productId, item]));
         const productIds = new Set([
           ...oldMovementsByProduct.keys(),
-          ...newItemsByProduct.keys()
+          ...allocatedByProduct.keys()
         ]);
 
         for (const productId of productIds) {
           const oldMovements = oldMovementsByProduct.get(productId) || [];
-          const newItem = newItemsByProduct.get(productId);
+          const newItem = allocatedByProduct.get(productId);
           const oldQuantity = oldMovements.reduce((total, movement) => total + Number(movement.quantity), 0);
           const newQuantity = newItem?.quantity || 0;
           const difference = newQuantity - oldQuantity;
-          const price = newItem?.price || 0;
+          const unitPrice = newItem?.unitPrice || 0;
+          const expensePerUnit = newItem?.expensePerUnit || 0;
+          const realUnitPrice = newItem?.realUnitPrice || 0;
+          const applyExpenses = newItem?.applyExpenses ?? true;
 
           if (newItem) {
             for (const movement of oldMovements) {
               await movement.update({
-                subTotal: roundMoney(Number(movement.quantity) * price)
+                unitPrice,
+                expensePerUnit,
+                realUnitPrice,
+                applyExpenses,
+                subTotal: roundMoney(Number(movement.quantity) * unitPrice)
               }, { transaction });
             }
           }
@@ -331,7 +545,9 @@ class purchaseModel{
               const lot = await Lot.findByPk(movement.lotId, { transaction, lock: transaction.LOCK.UPDATE });
               if (lot && newItem) {
                 await lot.update({
-                  price,
+                  price: realUnitPrice,
+                  basePrice: unitPrice,
+                  expensePerUnit,
                   providerId: providerId ?? lot.providerId
                 }, { transaction });
               }
@@ -342,10 +558,20 @@ class purchaseModel{
           if (difference < 0) {
             let quantityToRemove = Math.abs(difference);
             for (const movement of [...oldMovements].reverse()) {
-              if (quantityToRemove <= 0) break;
-
               const lot = await Lot.findByPk(movement.lotId, { transaction, lock: transaction.LOCK.UPDATE });
               if (!lot) throw createError(404, `Lote ${movement.lotId} no encontrado`);
+
+              if (quantityToRemove <= 0) {
+                if (newItem) {
+                  await lot.update({
+                    price: realUnitPrice,
+                    basePrice: unitPrice,
+                    expensePerUnit,
+                    providerId: providerId ?? lot.providerId
+                  }, { transaction });
+                }
+                continue;
+              }
 
               const removableQuantity = Math.min(Number(movement.quantity), quantityToRemove);
               if (Number(lot.actualQuantity) < removableQuantity) {
@@ -355,9 +581,16 @@ class purchaseModel{
               }
 
               const nextQuantity = Number(lot.actualQuantity) - removableQuantity;
+              const remainingMovementQuantity = Number(movement.quantity) - removableQuantity;
               await lot.update({
                 actualQuantity: nextQuantity,
                 initialQuantity: Math.max(0, Number(lot.initialQuantity) - removableQuantity),
+                ...(newItem && remainingMovementQuantity > 0 ? {
+                  price: realUnitPrice,
+                  basePrice: unitPrice,
+                  expensePerUnit,
+                  providerId: providerId ?? lot.providerId
+                } : {}),
                 status: nextQuantity > 0 ? 'Disponible' : 'Vendido'
               }, { transaction });
 
@@ -370,13 +603,16 @@ class purchaseModel{
                 timeStamp: new Date()
               }, { transaction });
 
-              const remainingMovementQuantity = Number(movement.quantity) - removableQuantity;
               if (remainingMovementQuantity === 0) {
                 await movement.destroy({ transaction });
               } else {
                 await movement.update({
                   quantity: remainingMovementQuantity,
-                  subTotal: roundMoney(remainingMovementQuantity * price)
+                  unitPrice,
+                  expensePerUnit,
+                  realUnitPrice,
+                  applyExpenses,
+                  subTotal: roundMoney(remainingMovementQuantity * unitPrice)
                 }, { transaction });
               }
 
@@ -397,7 +633,9 @@ class purchaseModel{
               providerId: providerId ?? purchase.providerId,
               initialQuantity: 0,
               actualQuantity: 0,
-              price,
+              price: realUnitPrice,
+              basePrice: unitPrice,
+              expensePerUnit,
               status: 'Disponible',
               date: date || purchase.date
             }, { transaction });
@@ -407,18 +645,38 @@ class purchaseModel{
           await lot.update({
             actualQuantity: nextQuantity,
             initialQuantity: Number(lot.initialQuantity) + difference,
-            price,
+            price: realUnitPrice,
+            basePrice: unitPrice,
+            expensePerUnit,
             providerId: providerId ?? lot.providerId,
             date: date || lot.date,
             status: 'Disponible'
           }, { transaction });
+
+          // Actualizar también otros lotes antiguos del mismo producto si existen
+          for (const movement of oldMovements) {
+            if (movement.lotId === lot.lotId) continue;
+            const otherLot = await Lot.findByPk(movement.lotId, { transaction, lock: transaction.LOCK.UPDATE });
+            if (otherLot) {
+              await otherLot.update({
+                price: realUnitPrice,
+                basePrice: unitPrice,
+                expensePerUnit,
+                providerId: providerId ?? otherLot.providerId
+              }, { transaction });
+            }
+          }
 
           await PurchaseMovement.create({
             purchaseId,
             productId,
             lotId: lot.lotId,
             quantity: difference,
-            subTotal: roundMoney(difference * price)
+            unitPrice,
+            expensePerUnit,
+            realUnitPrice,
+            applyExpenses,
+            subTotal: roundMoney(difference * unitPrice)
           }, { transaction });
 
           await LotMovement.create({
@@ -430,12 +688,77 @@ class purchaseModel{
             timeStamp: new Date()
           }, { transaction });
         }
+      } else if (hasExpenseInput) {
+        // Se modificaron solo los gastos varios: recalcular el costo real de movimientos y lotes existentes
+        const existingMovements = await PurchaseMovement.findAll({ where: { purchaseId }, transaction });
+        const movementItems = existingMovements.map(movement => {
+          const qty = Number(movement.quantity);
+          const derivedUnitPrice = movement.unitPrice !== null && movement.unitPrice !== undefined
+            ? Number(movement.unitPrice)
+            : (qty > 0 ? roundMoney(Number(movement.subTotal) / qty) : 0);
+          return {
+            movement,
+            productId: movement.productId,
+            quantity: qty,
+            price: derivedUnitPrice,
+            applyExpenses: movement.applyExpenses !== false
+          };
+        });
+        const allocation = allocatePurchaseExpenses(movementItems, resolvedExpenses.expenses);
+        nextTotalPurchase = allocation.totalPurchase;
+        nextExpensesTotal = allocation.expensesTotal;
+        nextTotalRealCost = allocation.totalRealCost;
+
+        for (const allocated of allocation.items) {
+          await allocated.movement.update({
+            unitPrice: allocated.unitPrice,
+            expensePerUnit: allocated.expensePerUnit,
+            realUnitPrice: allocated.realUnitPrice,
+            applyExpenses: allocated.applyExpenses
+          }, { transaction });
+
+          const lot = await Lot.findByPk(allocated.movement.lotId, { transaction, lock: transaction.LOCK.UPDATE });
+          if (lot) {
+            await lot.update({
+              price: allocated.realUnitPrice,
+              basePrice: allocated.unitPrice,
+              expensePerUnit: allocated.expensePerUnit
+            }, { transaction });
+          }
+        }
+      }
+
+      if (hasExpenseInput) {
+        await PurchaseExpense.destroy({ where: { purchaseId }, transaction });
+        if (resolvedExpenses.expenses.length > 0) {
+          await PurchaseExpense.bulkCreate(
+            resolvedExpenses.expenses.map(expense => ({
+              purchaseId,
+              description: expense.description,
+              amount: expense.amount
+            })),
+            { transaction }
+          );
+        }
       }
 
       await purchase.update({
         providerId: providerId ?? purchase.providerId,
-        totalPurchase: items ? itemsTotal(items) : purchase.totalPurchase,
-        date: date || purchase.date
+        totalPurchase: nextTotalPurchase,
+        expenseGroupId: resolvedExpenses.expenseGroupId,
+        expenseGroupName: resolvedExpenses.expenseGroupName,
+        expensesTotal: nextExpensesTotal,
+        totalRealCost: nextTotalRealCost,
+        date: date || purchase.date,
+        supplierInvoiceNumber: purchaseData.supplierInvoiceNumber ?? purchase.supplierInvoiceNumber,
+        supplierControlNumber: purchaseData.supplierControlNumber ?? purchase.supplierControlNumber,
+        supplierInvoiceDate: purchaseData.supplierInvoiceDate ?? purchase.supplierInvoiceDate,
+        taxableBase: purchaseData.taxableBase === undefined ? purchase.taxableBase : toNonNegativeNumber(purchaseData.taxableBase, 'taxableBase'),
+        taxAmount: purchaseData.taxAmount === undefined ? purchase.taxAmount : toNonNegativeNumber(purchaseData.taxAmount, 'taxAmount'),
+        deductibleTaxAmount: purchaseData.deductibleTaxAmount === undefined ? purchase.deductibleTaxAmount : toNonNegativeNumber(purchaseData.deductibleTaxAmount, 'deductibleTaxAmount'),
+        nonDeductibleTaxAmount: purchaseData.nonDeductibleTaxAmount === undefined
+          ? purchase.nonDeductibleTaxAmount
+          : toNonNegativeNumber(purchaseData.nonDeductibleTaxAmount, 'nonDeductibleTaxAmount')
       }, { transaction });
 
       if (Object.keys(paymentChanges).length > 0 || providerId !== undefined) {
@@ -467,7 +790,8 @@ class purchaseModel{
       return await Purchase.findByPk(purchaseId, {
         include: [
           { model: PurchaseMovement, as: 'movements' },
-          { model: ProviderPayment, as: 'payments' }
+          { model: ProviderPayment, as: 'payments' },
+          { model: PurchaseExpense, as: 'expenses' }
         ]
       });
     } catch (error) {
@@ -613,4 +937,4 @@ class purchaseModel{
     }
   }
 }
-module.exports = {purchaseModel, Purchase, PurchaseMovement, ProviderPayment};
+module.exports = {purchaseModel, Purchase, PurchaseMovement, ProviderPayment, PurchaseExpense};
