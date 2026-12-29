@@ -31,14 +31,14 @@ const User = sequelize.define('User', {
   },
   deleted : {
     type : DataTypes.BOOLEAN,
-    defaultValue : 0,
+    defaultValue : false,
     allowNull: false
   }
 },{allowNull: false, timestamps: false});
 
 class userModel {
   static async countActiveUsers() {
-    return User.count({ where: { deleted: 0 } });
+    return User.count({ where: { deleted: false } });
   }
 
   static async registerUser(userData) {
@@ -50,7 +50,7 @@ class userModel {
       throw createError(400, 'La contraseña debe tener al menos 6 caracteres');
     }
 
-    const existing = await User.findOne({ where: { userName, deleted: 0 } });
+    const existing = await User.findOne({ where: { userName, deleted: false } });
     if (existing) {
       throw createError(409, `El nombre de usuario "${userName}" ya está en uso`);
     }
@@ -65,7 +65,7 @@ class userModel {
     if (!userName || !password) {
       throw createError(400, 'Usuario y contraseña son obligatorios');
     }
-    const user = await User.findOne({ where: { userName, deleted: 0 } });
+    const user = await User.findOne({ where: { userName, deleted: false } });
     // Mismo mensaje para usuario inexistente y contraseña incorrecta (evita enumerar usuarios)
     if (!user || !(await bcrypt.compare(password, user.password))) {
       throw createError(401, 'Credenciales inválidas');
@@ -93,10 +93,10 @@ class userModel {
 
       const whereCondition = {}
       if(search){
-        whereCondition.name = { [Op.like]: `%${search}%` }
+        whereCondition.name = { [Op.iLike]: `%${search}%` }
       } 
        
-      whereCondition.deleted  = 0
+      whereCondition.deleted  = false
       let result = await User.findAndCountAll({
         where: whereCondition,
         ...paginate(query),
@@ -114,13 +114,13 @@ class userModel {
   }
 
   static async countActiveAdmins() {
-    return User.count({ where: { role: 'Administrador', deleted: 0 } });
+    return User.count({ where: { role: 'Administrador', deleted: false } });
   }
 
   // Edición por el Administrador: nombre, usuario, rol y (opcional) restablecer contraseña
   static async updateUser(userId, data, currentUserId) {
     const targetId = toPositiveInt(userId, 'userId');
-    const user = await User.findOne({ where: { userId: targetId, deleted: 0 } });
+    const user = await User.findOne({ where: { userId: targetId, deleted: false } });
     if (!user) throw createError(404, 'Usuario no encontrado');
 
     const changes = {};
@@ -128,7 +128,7 @@ class userModel {
     if (data.userName !== undefined) {
       const userName = requireString(data.userName, 'userName');
       if (userName !== user.userName) {
-        const existing = await User.findOne({ where: { userName, deleted: 0 } });
+        const existing = await User.findOne({ where: { userName, deleted: false } });
         if (existing) throw createError(409, `El nombre de usuario "${userName}" ya está en uso`);
       }
       changes.userName = userName;
@@ -156,7 +156,7 @@ class userModel {
 
   // Cambio de la propia contraseña (cualquier rol): exige la contraseña actual
   static async changeOwnPassword(userId, { currentPassword, newPassword } = {}) {
-    const user = await User.findOne({ where: { userId, deleted: 0 } });
+    const user = await User.findOne({ where: { userId, deleted: false } });
     if (!user) throw createError(404, 'Usuario no encontrado');
     if (!currentPassword || !(await bcrypt.compare(currentPassword, user.password))) {
       throw createError(400, 'La contraseña actual no es correcta');
@@ -170,17 +170,17 @@ class userModel {
     if (targetId === Number(currentUserId)) {
       throw createError(409, 'No puedes eliminar tu propio usuario');
     }
-    const user = await User.findOne({ where: { userId: targetId, deleted: 0 } });
+    const user = await User.findOne({ where: { userId: targetId, deleted: false } });
     if (!user) {
       throw createError(404, 'Usuario no encontrado');
     }
     if (user.role === 'Administrador') {
-      const admins = await User.count({ where: { role: 'Administrador', deleted: 0 } });
+      const admins = await User.count({ where: { role: 'Administrador', deleted: false } });
       if (admins <= 1) {
         throw createError(409, 'No se puede eliminar el último administrador');
       }
     }
-    return user.update({ deleted: 1 });
+    return user.update({ deleted: true });
   }
 }
 

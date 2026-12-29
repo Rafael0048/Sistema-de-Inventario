@@ -47,18 +47,18 @@ class clientsModel{
         try{
             if (clientId) {
                 const id = toPositiveInt(clientId, 'clientId');
-                const client = await Client.findOne({ where: { clientId: id, deleted: 0 } });
+                const client = await Client.findOne({ where: { clientId: id, deleted: false } });
                 if (!client) throw createError(404, 'Cliente no encontrado');
                 return client;
             }
 
             const search = query.search || '';
-            const whereCondition = { deleted: 0 };
+            const whereCondition = { deleted: false };
             if(search){
                 whereCondition[Op.or] = [
-                    { name: { [Op.like]: `%${search}%` } },
-                    { lastName: { [Op.like]: `%${search}%` } },
-                    { identification: { [Op.like]: `%${search}%` } }
+                    { name: { [Op.iLike]: `%${search}%` } },
+                    { lastName: { [Op.iLike]: `%${search}%` } },
+                    { identification: { [Op.iLike]: `%${search}%` } }
                 ];
             }
 
@@ -86,7 +86,7 @@ class clientsModel{
      static async updateClient(clientId, clientData){
         try{
             const id = toPositiveInt(clientId, 'clientId');
-            const [updated] = await Client.update(pickClientFields(clientData, { partial: true }), {where: {clientId: id, deleted: 0}});
+            const [updated] = await Client.update(pickClientFields(clientData, { partial: true }), {where: {clientId: id, deleted: false}});
             if (!updated) throw createError(404, 'Cliente no encontrado');
             return [updated];
         }catch(error){
@@ -97,7 +97,7 @@ class clientsModel{
     static async deleteClient(clientId){
         try{
             const id = toPositiveInt(clientId, 'clientId');
-            const [updated] = await Client.update({deleted:1},{where: {clientId: id, deleted: 0}});
+            const [updated] = await Client.update({deleted:true},{where: {clientId: id, deleted: false}});
             if (!updated) throw createError(404, 'Cliente no encontrado');
             return [updated];
         }catch(error){

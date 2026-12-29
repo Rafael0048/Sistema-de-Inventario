@@ -20,7 +20,7 @@ const verificationToken = async (req, res, next) => {
 
   try {
     const user = await User.findOne({
-      where: { userId: payload.userId, deleted: 0 },
+      where: { userId: payload.userId, deleted: false },
       attributes: ['userId', 'userName', 'role']
     });
     if (!user) {

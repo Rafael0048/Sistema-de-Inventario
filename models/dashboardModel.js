@@ -5,16 +5,16 @@ const { validateDate } = require('../utils/validation.js');
 // Filtro de fechas para consultas con el ORM (columna `date` sin ambigüedad).
 const buildDateFilter = (startDate, endDate) => {
     const conditions = [];
-    if (startDate) conditions.push(sequelize.where(sequelize.fn('DATE', sequelize.col('date')), { [Op.gte]: startDate }));
-    if (endDate) conditions.push(sequelize.where(sequelize.fn('DATE', sequelize.col('date')), { [Op.lte]: endDate }));
+    if (startDate) conditions.push(sequelize.where(sequelize.cast(sequelize.col('date'), 'DATE'), { [Op.gte]: startDate }));
+    if (endDate) conditions.push(sequelize.where(sequelize.cast(sequelize.col('date'), 'DATE'), { [Op.lte]: endDate }));
     return conditions.length ? { [Op.and]: conditions } : {};
 };
 
 // Filtro de fechas para SQL crudo sobre una columna calificada (p. ej. `s.date`).
 const sqlDateFilter = (column, startDate, endDate) => {
     let sql = '';
-    if (startDate) sql += ` AND DATE(${column}) >= :startDate`;
-    if (endDate) sql += ` AND DATE(${column}) <= :endDate`;
+    if (startDate) sql += ` AND CAST(${column} AS DATE) >= :startDate`;
+    if (endDate) sql += ` AND CAST(${column} AS DATE) <= :endDate`;
     return sql;
 };
 
@@ -56,7 +56,7 @@ class dashboardModel {
                 sequelize.col('product.productId'),
                 sequelize.col('product.name')
             ],
-            order: [[sequelize.literal('totalQuantitySold'), 'DESC']],
+            order: [[sequelize.literal('"totalQuantitySold"'), 'DESC']],
             limit: 5
         });
     }
@@ -66,12 +66,12 @@ class dashboardModel {
         const { Product, Lot } = sequelize.models;
         const [row] = await sequelize.query(`
             SELECT COUNT(*) AS total FROM (
-                SELECT p.productId, p.minStock, COALESCE(SUM(l.actualQuantity), 0) AS stock
+                SELECT p."productId", p."minStock", COALESCE(SUM(l."actualQuantity"), 0) AS stock
                 FROM ${table(Product)} p
-                LEFT JOIN ${table(Lot)} l ON l.productId = p.productId AND l.deleted = 0
-                WHERE p.deleted = 0
-                GROUP BY p.productId, p.minStock
-            ) x WHERE x.stock <= x.minStock`, { type: sequelize.QueryTypes.SELECT });
+                LEFT JOIN ${table(Lot)} l ON l."productId" = p."productId" AND l.deleted = false
+                WHERE p.deleted = false
+                GROUP BY p."productId", p."minStock"
+            ) x WHERE x.stock <= x."minStock"`, { type: sequelize.QueryTypes.SELECT });
         return Number(row.total);
     }
 
@@ -81,7 +81,7 @@ class dashboardModel {
         const range = dashboardModel.parseRange(query);
 
         const [totalClients, lowStockProductsCount, salesCount, topSellingProducts] = await Promise.all([
-            Client.count({ where: { deleted: 0 } }),
+            Client.count({ where: { deleted: false } }),
             dashboardModel.countLowStockProducts(),
             Sale.count({ where: { deleted: false, ...buildDateFilter(range.startDate, range.endDate) } }),
             dashboardModel.topSellingProducts(range, { includeRevenue: false })
@@ -101,60 +101,60 @@ class dashboardModel {
 
         // Ventas del período (no anuladas) y lo cobrado/pendiente de esas mismas ventas
         const salesSql = `
-            SELECT COUNT(*) AS salesCount,
-                   COALESCE(SUM(s.totalSale), 0) AS totalSales,
-                   COALESCE(SUM(LEAST(COALESCE(p.paid, 0), s.totalSale)), 0) AS collected,
-                   COALESCE(SUM(GREATEST(s.totalSale - COALESCE(p.paid, 0), 0)), 0) AS pending
+            SELECT COUNT(*) AS "salesCount",
+                   COALESCE(SUM(s."totalSale"), 0) AS "totalSales",
+                   COALESCE(SUM(LEAST(COALESCE(p.paid, 0), s."totalSale")), 0) AS collected,
+                   COALESCE(SUM(GREATEST(s."totalSale" - COALESCE(p.paid, 0), 0)), 0) AS pending
             FROM ${table(Sale)} s
             LEFT JOIN (
-                SELECT saleId, SUM(dolarValue) AS paid FROM ${table(Payment)}
-                WHERE status = 'Confirmado' GROUP BY saleId
-            ) p ON p.saleId = s.saleId
-            WHERE s.deleted = 0 ${sqlDateFilter('s.date', range.startDate, range.endDate)}`;
+                SELECT "saleId", SUM("dolarValue") AS paid FROM ${table(Payment)}
+                WHERE status = 'Confirmado' GROUP BY "saleId"
+            ) p ON p."saleId" = s."saleId"
+            WHERE s.deleted = false ${sqlDateFilter('s.date', range.startDate, range.endDate)}`;
 
         // Compras del período (no anuladas) y lo pagado/adeudado de esas mismas compras
         const purchasesSql = `
-            SELECT COALESCE(SUM(pu.totalPurchase), 0) AS totalPurchases,
-                   COALESCE(SUM(pu.expensesTotal), 0) AS totalExpenses,
-                   COALESCE(SUM(pu.totalPurchase + COALESCE(pu.expensesTotal, 0)), 0) AS totalRealPurchases,
-                   COALESCE(SUM(LEAST(COALESCE(pp.paid, 0), pu.totalPurchase)), 0) AS paid,
-                   COALESCE(SUM(GREATEST(pu.totalPurchase - COALESCE(pp.paid, 0), 0)), 0) AS debt,
-                   COUNT(DISTINCT CASE WHEN pu.totalPurchase - COALESCE(pp.paid, 0) > 0.005 THEN pu.providerId END) AS providersWithDebt
+            SELECT COALESCE(SUM(pu."totalPurchase"), 0) AS "totalPurchases",
+                   COALESCE(SUM(pu."expensesTotal"), 0) AS "totalExpenses",
+                   COALESCE(SUM(pu."totalPurchase" + COALESCE(pu."expensesTotal", 0)), 0) AS "totalRealPurchases",
+                   COALESCE(SUM(LEAST(COALESCE(pp.paid, 0), pu."totalPurchase")), 0) AS paid,
+                   COALESCE(SUM(GREATEST(pu."totalPurchase" - COALESCE(pp.paid, 0), 0)), 0) AS debt,
+                   COUNT(DISTINCT CASE WHEN pu."totalPurchase" - COALESCE(pp.paid, 0) > 0.005 THEN pu."providerId" END) AS "providersWithDebt"
             FROM ${table(Purchase)} pu
             LEFT JOIN (
-                SELECT purchaseId, SUM(dolarValue) AS paid FROM ${table(ProviderPayment)}
-                WHERE status = 'Confirmado' GROUP BY purchaseId
-            ) pp ON pp.purchaseId = pu.purchaseId
-            WHERE pu.deleted = 0 ${sqlDateFilter('pu.date', range.startDate, range.endDate)}`;
+                SELECT "purchaseId", SUM("dolarValue") AS paid FROM ${table(ProviderPayment)}
+                WHERE status = 'Confirmado' GROUP BY "purchaseId"
+            ) pp ON pp."purchaseId" = pu."purchaseId"
+            WHERE pu.deleted = false ${sqlDateFilter('pu.date', range.startDate, range.endDate)}`;
 
         // Costo de lo vendido: unidades vendidas × costo del lote del que salieron
         const profitSql = `
-            SELECT COALESCE(SUM(sm.subTotal), 0) AS revenue,
-                   COALESCE(SUM(sm.quantity * l.price), 0) AS costOfGoodsSold
+            SELECT COALESCE(SUM(sm."subTotal"), 0) AS revenue,
+                   COALESCE(SUM(sm.quantity * l.price), 0) AS "costOfGoodsSold"
             FROM ${table(SaleMovement)} sm
-            JOIN ${table(Sale)} s ON s.saleId = sm.saleId
-            JOIN ${table(Lot)} l ON l.lotId = sm.lotId
-            WHERE s.deleted = 0 ${sqlDateFilter('s.date', range.startDate, range.endDate)}`;
+            JOIN ${table(Sale)} s ON s."saleId" = sm."saleId"
+            JOIN ${table(Lot)} l ON l."lotId" = sm."lotId"
+            WHERE s.deleted = false ${sqlDateFilter('s.date', range.startDate, range.endDate)}`;
 
         const historySql = (model, alias, totalColumn) => `
-            SELECT DATE_FORMAT(${alias}.date, '%Y-%m-%d') AS day, SUM(${alias}.${totalColumn}) AS total
+            SELECT TO_CHAR(${alias}.date, 'YYYY-MM-DD') AS day, SUM(${alias}."${totalColumn}") AS total
             FROM ${table(model)} ${alias}
-            WHERE ${alias}.deleted = 0 ${sqlDateFilter(`${alias}.date`, range.startDate, range.endDate)}
+            WHERE ${alias}.deleted = false ${sqlDateFilter(`${alias}.date`, range.startDate, range.endDate)}
             GROUP BY day
             ORDER BY day ASC`;
 
         const realPurchasesHistorySql = `
-            SELECT DATE_FORMAT(pu.date, '%Y-%m-%d') AS day,
-                   SUM(pu.totalPurchase + COALESCE(pu.expensesTotal, 0)) AS total
+            SELECT TO_CHAR(pu.date, 'YYYY-MM-DD') AS day,
+                   SUM(pu."totalPurchase" + COALESCE(pu."expensesTotal", 0)) AS total
             FROM ${table(Purchase)} pu
-            WHERE pu.deleted = 0 ${sqlDateFilter('pu.date', range.startDate, range.endDate)}
+            WHERE pu.deleted = false ${sqlDateFilter('pu.date', range.startDate, range.endDate)}
             GROUP BY day
             ORDER BY day ASC`;
 
         const operatingExpensesSql = `
-            SELECT COALESCE(SUM(oe.dolarValue), 0) AS totalOperatingExpenses
+            SELECT COALESCE(SUM(oe."dolarValue"), 0) AS "totalOperatingExpenses"
             FROM ${table(OperatingExpense)} oe
-            WHERE oe.deleted = 0 ${sqlDateFilter('oe.date', range.startDate, range.endDate)}`;
+            WHERE oe.deleted = false ${sqlDateFilter('oe.date', range.startDate, range.endDate)}`;
 
         const [
             [sales], [purchases], [profit], [operatingExpensesRow], salesHistory, purchasesHistory, realPurchasesHistory,
@@ -167,8 +167,8 @@ class dashboardModel {
             select(historySql(Sale, 's', 'totalSale')),
             select(historySql(Purchase, 'pu', 'totalPurchase')),
             select(realPurchasesHistorySql),
-            Client.count({ where: { deleted: 0 } }),
-            Provider.count({ where: { deleted: 0 } }),
+            Client.count({ where: { deleted: false } }),
+            Provider.count({ where: { deleted: false } }),
             dashboardModel.countLowStockProducts(),
             dashboardModel.topSellingProducts(range, { includeRevenue: true })
         ]);

@@ -248,7 +248,7 @@ const FiscalArtifact = sequelize.define('FiscalArtifact', {
   fileName: { type: DataTypes.STRING(255), allowNull: false },
   contentType: { type: DataTypes.STRING(100), allowNull: false },
   sha256: { type: DataTypes.STRING(64), allowNull: false },
-  content: { type: DataTypes.BLOB('long'), allowNull: false },
+  content: { type: DataTypes.BLOB, allowNull: false },
   createdAt: { type: DataTypes.DATE, allowNull: false },
   retainUntil: { type: DataTypes.DATE, allowNull: false },
 }, { tableName: 'fiscal_artifacts', timestamps: false });

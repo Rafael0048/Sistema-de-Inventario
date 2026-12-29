@@ -203,8 +203,8 @@ class cashModel {
         where: {
           status: 'Confirmado',
           [Op.and]: [
-            sequelize.where(sequelize.fn('DATE', sequelize.col('Payment.date')), { [Op.gte]: startDay }),
-            sequelize.where(sequelize.fn('DATE', sequelize.col('Payment.date')), { [Op.lte]: endDay }),
+            sequelize.where(sequelize.cast(sequelize.col('Payment.date'), 'DATE'), { [Op.gte]: startDay }),
+            sequelize.where(sequelize.cast(sequelize.col('Payment.date'), 'DATE'), { [Op.lte]: endDay }),
           ],
         },
         include: [{ model: Sale, as: 'sale', attributes: [], where: { deleted: false } }],
@@ -215,8 +215,8 @@ class cashModel {
         where: {
           status: 'Confirmado',
           [Op.and]: [
-            sequelize.where(sequelize.fn('DATE', sequelize.col('ProviderPayment.date')), { [Op.gte]: startDay }),
-            sequelize.where(sequelize.fn('DATE', sequelize.col('ProviderPayment.date')), { [Op.lte]: endDay }),
+            sequelize.where(sequelize.cast(sequelize.col('ProviderPayment.date'), 'DATE'), { [Op.gte]: startDay }),
+            sequelize.where(sequelize.cast(sequelize.col('ProviderPayment.date'), 'DATE'), { [Op.lte]: endDay }),
           ],
         },
         include: [{ model: Purchase, as: 'purchase', attributes: [], where: { deleted: false } }],
@@ -416,8 +416,8 @@ class cashModel {
     if (query.search && String(query.search).trim()) {
       const term = `%${String(query.search).trim()}%`;
       whereCondition[Op.or] = [
-        { description: { [Op.like]: term } },
-        { category: { [Op.like]: term } },
+        { description: { [Op.iLike]: term } },
+        { category: { [Op.iLike]: term } },
       ];
     }
 

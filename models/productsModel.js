@@ -78,7 +78,7 @@ const Product = sequelize.define('Product', {
   },
   deleted: {
     type : DataTypes.BOOLEAN,
-    defaultValue: 0,
+    defaultValue: false,
     allowNull: false
   }
 }, { timestamps: false });
@@ -102,7 +102,7 @@ const Lot = sequelize.define('Lot', {
   providerId : {
     type: DataTypes.INTEGER, allowNull: false,
   },
-  deleted : {type: DataTypes.BOOLEAN, defaultValue:0,allowNull:false}
+  deleted : {type: DataTypes.BOOLEAN, defaultValue:false,allowNull:false}
 }, { timestamps: false, tableName: 'lot' });
 
 const LotMovement = sequelize.define('LotMovement', {
@@ -148,7 +148,7 @@ class productsModels {
       if (productId) {
         const id = toPositiveInt(productId, 'productId');
         const product = await Product.findOne({
-          where: { productId: id, deleted: 0 },
+          where: { productId: id, deleted: false },
           include: [{
             model: Lot,
             as: 'lot',
@@ -158,7 +158,7 @@ class productsModels {
               attributes: ['name']
             }],
             required: false,
-            where: { deleted: 0 }
+            where: { deleted: false }
           }]
         });
         if (!product) throw createError(404, 'Producto no encontrado');
@@ -169,9 +169,9 @@ class productsModels {
       const search = query.search || '';
       const whereCondition = {}
       if(search){
-                whereCondition.name = {[Op.like]: `%${search}%`}
+                whereCondition.name = {[Op.iLike]: `%${search}%`}
             }
-      whereCondition.deleted = 0
+      whereCondition.deleted = false
         
     
       // Llega como string en la query: solo 'true' activa el filtro
@@ -182,7 +182,7 @@ class productsModels {
         isRequired = true;
         whereLot = { actualQuantity: { [Op.gt]: 0 } };
       }
-      whereLot.deleted = 0
+      whereLot.deleted = false
       const result = await Product.findAndCountAll({
         distinct: true,
         where: whereCondition,
@@ -210,7 +210,7 @@ class productsModels {
   // Lotes activos (con y sin stock) agrupados por producto, para el cálculo de precios
   static async lotsByProduct(productIds, transaction) {
     const lots = await Lot.findAll({
-      where: { productId: productIds, deleted: 0 },
+      where: { productId: productIds, deleted: false },
       attributes: ['lotId', 'productId', 'price', 'basePrice', 'expensePerUnit', 'actualQuantity', 'date'],
       raw: true,
       transaction
@@ -245,7 +245,7 @@ class productsModels {
       const { Provider } = sequelize.models;
       const whereCondition = {}
       whereCondition.productId = productId
-      whereCondition.deleted = 0
+      whereCondition.deleted = false
       const result = await Lot.findAll({
         include: [{
             model: Provider,
@@ -262,7 +262,7 @@ class productsModels {
 
   static async assertActiveProvider(providerId, transaction) {
     const { Provider } = sequelize.models;
-    const provider = await Provider.findOne({ where: { providerId, deleted: 0 }, transaction });
+    const provider = await Provider.findOne({ where: { providerId, deleted: false }, transaction });
     if (!provider) throw createError(400, 'El proveedor no existe o fue eliminado');
   }
 
@@ -278,7 +278,7 @@ class productsModels {
 
     const transaction = externalTransaction || await sequelize.transaction();
     try {
-      const product = await Product.findOne({ where: { productId, deleted: 0 }, transaction });
+      const product = await Product.findOne({ where: { productId, deleted: false }, transaction });
       if (!product) throw createError(400, 'El producto no existe o fue eliminado');
       await productsModels.assertActiveProvider(providerId, transaction);
 
@@ -341,13 +341,13 @@ class productsModels {
     const { name, width, height, length } = productData;
     const changes = { width, height, length, ...pickPricingFields(productData) };
     if (name !== undefined) changes.name = requireString(name, 'Nombre');
-    const [updated] = await Product.update(changes, { where: { productId, deleted: 0 } });
+    const [updated] = await Product.update(changes, { where: { productId, deleted: false } });
     if (!updated) throw createError(404, 'Producto no encontrado');
     return updated;
   }
 
   static async deleteProduct(productId) {
-    const [updated] = await Product.update({ deleted: 1 }, { where: { productId, deleted: 0 } });
+    const [updated] = await Product.update({ deleted: true }, { where: { productId, deleted: false } });
     if (!updated) throw createError(404, 'Producto no encontrado');
     return updated;
   }
@@ -363,7 +363,7 @@ class productsModels {
 
     const transaction = await sequelize.transaction();
     try {
-      const lot = await Lot.findOne({ where: { lotId, deleted: 0 }, transaction, lock: transaction.LOCK.UPDATE });
+      const lot = await Lot.findOne({ where: { lotId, deleted: false }, transaction, lock: transaction.LOCK.UPDATE });
       if (!lot) throw createError(404, 'Lote no encontrado');
       if (providerId !== undefined && providerId !== lot.providerId) {
         await productsModels.assertActiveProvider(providerId, transaction);
@@ -405,7 +405,7 @@ class productsModels {
       if (!lot) throw createError(404, 'Lote no encontrado');
       if (lot.deleted) throw createError(409, `El lote #${lotId} ya fue eliminado`);
 
-      await lot.update({ deleted: 1 }, { transaction });
+      await lot.update({ deleted: true }, { transaction });
       if (Number(lot.actualQuantity) !== 0) {
         await LotMovement.create({
           lotId: lot.lotId,
@@ -435,7 +435,7 @@ class productsModels {
   const whereCondition = {};
 
   if (search) {
-    whereCondition.motive = { [Op.like]: `%${search}%` };
+    whereCondition.motive = { [Op.iLike]: `%${search}%` };
   }
 
   if (movementType) {
@@ -444,8 +444,8 @@ class productsModels {
 
   
 
-  const productWhere = product ? { name: { [Op.like]: `%${product}%` },deleted:0 } : undefined;
-  const userWhere = user ? {userName : { [Op.like]: `%${user}%`}}: undefined
+  const productWhere = product ? { name: { [Op.iLike]: `%${product}%` },deleted:false } : undefined;
+  const userWhere = user ? {userName : { [Op.iLike]: `%${user}%`}}: undefined
 
   const includeConfig = [
     {
@@ -527,7 +527,7 @@ class productsModels {
 
     const transaction = await sequelize.transaction();
     try {
-      const lot = await Lot.findOne({ where: { lotId, deleted: 0 }, transaction, lock: transaction.LOCK.UPDATE });
+      const lot = await Lot.findOne({ where: { lotId, deleted: false }, transaction, lock: transaction.LOCK.UPDATE });
       if (!lot) throw createError(404, 'Lote no encontrado');
 
       const diferencia = newQuantity - Number(lot.actualQuantity);

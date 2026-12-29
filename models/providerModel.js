@@ -29,7 +29,7 @@ const Provider = sequelize.define('Provider',{
     },
     deleted : {
         type : DataTypes.BOOLEAN,
-        defaultValue : 0,
+        defaultValue : false,
         allowNull : false
     }
 
@@ -52,7 +52,7 @@ class providerModel{
             if (providerId) {
                 const id = toPositiveInt(providerId, 'providerId');
                 const provider = await Provider.findOne({
-                    where: { providerId: id, deleted: 0 },
+                    where: { providerId: id, deleted: false },
                     include: [{ model: Purchase, as: 'purchases' }]
                 });
                 if (!provider) throw createError(404, 'Proveedor no encontrado');
@@ -60,11 +60,11 @@ class providerModel{
             }
 
             const search = query.search || '';
-            const whereCondition = { deleted: 0 };
+            const whereCondition = { deleted: false };
             if(search){
                 whereCondition[Op.or] = [
-                    { name: { [Op.like]: `%${search}%` } },
-                    { rif: { [Op.like]: `%${search}%` } }
+                    { name: { [Op.iLike]: `%${search}%` } },
+                    { rif: { [Op.iLike]: `%${search}%` } }
                 ];
             }
 
@@ -97,7 +97,7 @@ class providerModel{
      static async updateProvider(providerId, providerData){
         try{
             const id = toPositiveInt(providerId, 'providerId');
-            const [updated] = await Provider.update(pickProviderFields(providerData, { partial: true }), {where: {providerId: id, deleted: 0}});
+            const [updated] = await Provider.update(pickProviderFields(providerData, { partial: true }), {where: {providerId: id, deleted: false}});
             if (!updated) throw createError(404, 'Proveedor no encontrado');
             return [updated];
         }catch(error){
@@ -107,7 +107,7 @@ class providerModel{
     static async deleteProvider(providerId){
         try{
             const id = toPositiveInt(providerId, 'providerId');
-            const [updated] = await Provider.update({deleted:1}, {where: {providerId: id, deleted: 0}});
+            const [updated] = await Provider.update({deleted:true}, {where: {providerId: id, deleted: false}});
             if (!updated) throw createError(404, 'Proveedor no encontrado');
             return [updated];
         }catch(error){

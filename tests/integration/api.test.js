@@ -1,18 +1,54 @@
 // Tests de integración: levantan la API real contra una base de datos de PRUEBA
-// (<Db_NAME>_test), que se crea al empezar y se elimina al terminar.
+// (<BASE_DB>_test), que se crea al empezar y se elimina al terminar.
 // Nunca tocan la base de datos de trabajo.
 //
-// Uso: npm run test:integration   (requiere MySQL/MariaDB con permisos para crear bases)
+// Uso: npm run test:integration   (requiere PostgreSQL con permisos para crear bases)
 require('dotenv').config({ quiet: true });
 
-const BASE_DB = process.env.Db_NAME;
+const dbUrl = process.env.DATABASE_URL || '';
+let BASE_DB = process.env.Db_NAME;
+if (!BASE_DB && dbUrl) {
+  BASE_DB = new URL(dbUrl).pathname.replace(/^\//, '');
+}
+if (!BASE_DB) throw new Error('Falta Db_NAME o DATABASE_URL en .env');
 const TEST_DB = `${BASE_DB}_test`;
-if (!BASE_DB) throw new Error('Falta Db_NAME en .env');
-process.env.Db_NAME = TEST_DB; // debe fijarse antes de cargar db.js
+if (!/^[A-Za-z0-9_]+$/.test(TEST_DB)) {
+  throw new Error(`Nombre de base de datos de prueba inválido: ${TEST_DB}`);
+}
+
+// debe fijarse antes de cargar db.js
+process.env.Db_NAME = TEST_DB;
+if (dbUrl) {
+  const testUrl = new URL(dbUrl);
+  testUrl.pathname = `/${TEST_DB}`;
+  process.env.DATABASE_URL = testUrl.toString();
+}
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const mysql = require('mysql2/promise');
+const { Client } = require('pg');
+
+function createAdminClient() {
+  if (dbUrl) {
+    const adminUrl = new URL(dbUrl);
+    adminUrl.pathname = '/postgres';
+    const isLocal = /localhost|127\.0\.0\.1/.test(dbUrl);
+    const useSsl = process.env.DB_SSL === 'true'
+      || (process.env.DB_SSL !== 'false' && !isLocal && !/sslmode=disable/i.test(dbUrl));
+    return new Client({
+      connectionString: adminUrl.toString(),
+      ...(useSsl ? { ssl: { require: true, rejectUnauthorized: false } } : {}),
+    });
+  }
+  return new Client({
+    host: process.env.Db_HOST || 'localhost',
+    port: Number(process.env.Db_PORT || 5432),
+    user: process.env.Db_USER,
+    password: process.env.Db_PASSWORD,
+    database: 'postgres',
+    ...(process.env.DB_SSL === 'true' ? { ssl: { require: true, rejectUnauthorized: false } } : {}),
+  });
+}
 
 let server;
 let baseUrl;
@@ -44,12 +80,11 @@ async function lotsOf(productId) {
 }
 
 test.before(async () => {
-  const connection = await mysql.createConnection({
-    host: process.env.Db_HOST, user: process.env.Db_USER, password: process.env.Db_PASSWORD,
-  });
-  await connection.query(`DROP DATABASE IF EXISTS \`${TEST_DB}\``);
-  await connection.query(`CREATE DATABASE \`${TEST_DB}\``);
-  await connection.end();
+  const client = createAdminClient();
+  await client.connect();
+  await client.query(`DROP DATABASE IF EXISTS "${TEST_DB}"`);
+  await client.query(`CREATE DATABASE "${TEST_DB}"`);
+  await client.end();
 
   const app = require('../../app.js'); // carga modelos y asociaciones
   sequelize = require('../../db.js');
@@ -64,11 +99,10 @@ test.after(async () => {
   await sequelize?.close();
   // Seguridad: solo se elimina una base cuyo nombre termina en _test
   if (TEST_DB.endsWith('_test')) {
-    const connection = await mysql.createConnection({
-      host: process.env.Db_HOST, user: process.env.Db_USER, password: process.env.Db_PASSWORD,
-    });
-    await connection.query(`DROP DATABASE IF EXISTS \`${TEST_DB}\``);
-    await connection.end();
+    const client = createAdminClient();
+    await client.connect();
+    await client.query(`DROP DATABASE IF EXISTS "${TEST_DB}"`);
+    await client.end();
   }
 });
 

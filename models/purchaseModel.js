@@ -199,9 +199,9 @@ class purchaseModel{
     // annulled=true lista las compras anuladas (historial); por defecto, las activas
     const whereCondition = { deleted: query.annulled === 'true' || query.annulled === true }
     const whereConditionProvider = {}
-    whereConditionProvider.name = { [Op.like]: `%${providerSearch}%` };
+    whereConditionProvider.name = { [Op.iLike]: `%${providerSearch}%` };
     const whereConditionProduct = {}
-    whereConditionProduct.name = { [Op.like]: `%${productSearch}%` };
+    whereConditionProduct.name = { [Op.iLike]: `%${productSearch}%` };
     if(query.providerId){
       whereCondition.providerId = query.providerId;
     }
@@ -239,7 +239,7 @@ class purchaseModel{
   }
 
   static async assertActiveProvider(providerId, transaction) {
-    const provider = await Provider.findOne({ where: { providerId, deleted: 0 }, transaction });
+    const provider = await Provider.findOne({ where: { providerId, deleted: false }, transaction });
     if (!provider) throw createError(400, 'El proveedor no existe o fue eliminado');
   }
 

@@ -166,7 +166,7 @@ function pickPaymentFields(data, { partial = false } = {}) {
 async function assertActiveProducts(Product, productIds, transaction) {
   const uniqueIds = [...new Set(productIds)];
   const found = await Product.count({
-    where: { productId: uniqueIds, deleted: 0 },
+    where: { productId: uniqueIds, deleted: false },
     transaction
   });
   if (found !== uniqueIds.length) {

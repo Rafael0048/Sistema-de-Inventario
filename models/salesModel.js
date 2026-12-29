@@ -219,8 +219,8 @@ class salesModel {
         attributes: ['clientId'],
         where: {
           [Op.or]: [
-            { name: { [Op.like]: `%${search}%` } },
-            { lastName: { [Op.like]: `%${search}%` } }
+            { name: { [Op.iLike]: `%${search}%` } },
+            { lastName: { [Op.iLike]: `%${search}%` } }
           ]
         }
       });
@@ -299,7 +299,7 @@ class salesModel {
   }
 
   static async assertActiveClient(clientId, transaction) {
-    const client = await Client.findOne({ where: { clientId, deleted: 0 }, transaction });
+    const client = await Client.findOne({ where: { clientId, deleted: false }, transaction });
     if (!client) throw createError(400, 'El cliente no existe o fue eliminado');
   }
 
@@ -339,7 +339,7 @@ class salesModel {
       where: {
         productId,
         status: 'Disponible',
-        deleted: 0,
+        deleted: false,
         actualQuantity: { [Op.gt]: 0 }
       },
       order: [

@@ -64,46 +64,24 @@ const phone = { type: DataTypes.STRING(20), allowNull: true };
 // [modelo, columna, nueva definición, patrón que indica que ya está migrada]
 const columnsToChange = [
   // Costos y montos: FLOAT pierde precisión y algunos eran INT (redondeaban los decimales)
-  [Lot, 'price', { type: DataTypes.DECIMAL(10, 2), allowNull: false }, /DECIMAL/i],
-  [Sale, 'totalSale', money(), /DECIMAL/i],
-  [Purchase, 'totalPurchase', money(), /DECIMAL/i],
-  [SaleMovement, 'subTotal', money(), /DECIMAL/i],
-  [PurchaseMovement, 'subTotal', money(), /DECIMAL/i],
-  [Payment, 'dolarValue', money(), /DECIMAL/i],
-  [Payment, 'bsValue', bolivares, /DECIMAL/i],
-  [ProviderPayment, 'dolarValue', money(), /DECIMAL/i],
-  [ProviderPayment, 'bsValue', bolivares, /DECIMAL/i],
+  [Lot, 'price', { type: DataTypes.DECIMAL(10, 2), allowNull: false }, /DECIMAL|NUMERIC/i],
+  [Sale, 'totalSale', money(), /DECIMAL|NUMERIC/i],
+  [Purchase, 'totalPurchase', money(), /DECIMAL|NUMERIC/i],
+  [SaleMovement, 'subTotal', money(), /DECIMAL|NUMERIC/i],
+  [PurchaseMovement, 'subTotal', money(), /DECIMAL|NUMERIC/i],
+  [Payment, 'dolarValue', money(), /DECIMAL|NUMERIC/i],
+  [Payment, 'bsValue', bolivares, /DECIMAL|NUMERIC/i],
+  [ProviderPayment, 'dolarValue', money(), /DECIMAL|NUMERIC/i],
+  [ProviderPayment, 'bsValue', bolivares, /DECIMAL|NUMERIC/i],
   // Teléfonos como INT: perdían el 0 inicial y los de 11 dígitos se desbordaban
   [Client, 'phone', phone, /CHAR/i],
   [Provider, 'phone', phone, /CHAR/i],
 ];
 
 async function migrate() {
+  await sequelize.authenticate();
+  await sequelize.sync();
   const qi = sequelize.getQueryInterface();
-
-  const tablesToSync = [
-    ExpenseGroup,
-    ExpenseGroupItem,
-    PurchaseExpense,
-    CashSession,
-    OperatingExpense,
-    CashMovement,
-    fiscalModels.FiscalSettings,
-    fiscalModels.InvoiceSeries,
-    fiscalModels.FiscalDocument,
-    fiscalModels.FiscalDocumentLine,
-    fiscalModels.DeliveryGuide,
-    fiscalModels.DeliveryGuideLine,
-    fiscalModels.FiscalContingencyBatch,
-    fiscalModels.FiscalContingency,
-    fiscalModels.FiscalWithholdingRule,
-    fiscalModels.FiscalWithholding,
-    fiscalModels.FiscalWithholdingSequence,
-    fiscalModels.FiscalArtifact,
-  ];
-  for (const model of tablesToSync) {
-    await model.sync();
-  }
 
   for (const [model, column, definition] of columnsToAdd) {
     const table = model.getTableName();
@@ -116,21 +94,21 @@ async function migrate() {
     console.log(`+ ${table}.${column} agregada`);
   }
   await Purchase.update(
-    { taxableBase: sequelize.literal('totalPurchase') },
+    { taxableBase: sequelize.literal('"totalPurchase"') },
     { where: { taxableBase: 0 } }
   );
   await Purchase.update(
-    { totalRealCost: sequelize.literal('totalPurchase + expensesTotal') },
+    { totalRealCost: sequelize.literal('"totalPurchase" + "expensesTotal"') },
     { where: { totalRealCost: 0 } }
   );
   await Lot.update(
-    { basePrice: sequelize.literal('price') },
+    { basePrice: sequelize.literal('"price"') },
     { where: { basePrice: null } }
   );
   await PurchaseMovement.update(
     {
-      unitPrice: sequelize.literal('ROUND(subTotal / NULLIF(quantity, 0), 2)'),
-      realUnitPrice: sequelize.literal('ROUND(subTotal / NULLIF(quantity, 0), 2)')
+      unitPrice: sequelize.literal('ROUND("subTotal" / NULLIF("quantity", 0), 2)'),
+      realUnitPrice: sequelize.literal('ROUND("subTotal" / NULLIF("quantity", 0), 2)')
     },
     { where: { unitPrice: null } }
   );

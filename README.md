@@ -1,17 +1,27 @@
 # Sistema de Inventario — API
 
-API REST (Express + Sequelize + MySQL/MariaDB) del sistema de inventario y ventas.
+API REST (Express + Sequelize + PostgreSQL) del sistema de inventario y ventas.
 El frontend está en el repositorio `invfrontWeb`.
 
 ## Puesta en marcha
 
 1. Instala las dependencias: `npm install`
-2. Copia `.env.example` como `.env` y completa los valores (clave JWT y conexión a la base de datos).
+2. Copia `.env.example` como `.env` y completa los valores (`JWT_SECRET` y `DATABASE_URL` o las variables `Db_*` de PostgreSQL).
 3. Aplica el esquema: `npm run migrate`
-   El script es idempotente: se puede ejecutar varias veces y solo aplica lo que falta.
+   El script es idempotente: crea las tablas que falten (`sequelize.sync()`) y solo aplica columnas o cambios pendientes.
 4. Arranca la API: `npm start` (o `npm run dev` para recargar al guardar). Por defecto escucha en el puerto 3000.
 5. Crea el primer usuario: mientras no haya usuarios activos, `POST /usuarios/register` no pide sesión
    y el usuario se crea siempre como **Administrador**. A partir de ahí, registrar usuarios requiere sesión de Administrador.
+
+## Despliegue en Render (PostgreSQL)
+
+El proyecto incluye [`render.yaml`](render.yaml) (Blueprint) con una base de datos PostgreSQL (`inventario-db`) y el servicio web (`inventario-api`).
+
+- **Despliegue automático con Blueprint:** en Render elige **New → Blueprint**, conecta este repositorio y define `CORS_ORIGINS` con la URL de tu frontend.
+- El comando de arranque en Render es `npm run start:render`, que ejecuta `npm run migrate && npm start` en cada despliegue de forma idempotente (compatible con el plan gratuito).
+- **Migrar desde tu máquina hacia Render:** usa la **External Database URL** que muestra Render en la base de datos:
+  - PowerShell: `$env:DATABASE_URL="postgres://..."; npm run migrate`
+  - Bash: `DATABASE_URL="postgres://..." npm run migrate`
 
 ## Tests
 
@@ -21,8 +31,8 @@ npm run test:unit         # cálculo de precios, validaciones, paginación (sin 
 npm run test:integration  # la API completa contra una base de prueba
 ```
 
-Los tests de integración crean una base **`<Db_NAME>_test`** en el mismo servidor, la reconstruyen con
-`sequelize.sync` y la eliminan al terminar. **Nunca usan la base de trabajo.** El usuario de MySQL
+Los tests de integración crean una base **`<Db_NAME>_test`** (o `<bd_de_DATABASE_URL>_test`) en el mismo servidor PostgreSQL, la reconstruyen con
+`sequelize.sync` y la eliminan al terminar. **Nunca usan la base de trabajo.** El usuario de PostgreSQL
 necesita permiso para crear y eliminar bases.
 
 ## Roles

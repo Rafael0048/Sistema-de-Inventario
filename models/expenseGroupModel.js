@@ -75,8 +75,8 @@ class expenseGroupModel {
     const whereCondition = { deleted: false };
     if (search) {
       whereCondition[Op.or] = [
-        { name: { [Op.like]: `%${search}%` } },
-        { description: { [Op.like]: `%${search}%` } }
+        { name: { [Op.iLike]: `%${search}%` } },
+        { description: { [Op.iLike]: `%${search}%` } }
       ];
     }
 
