@@ -76,6 +76,11 @@ const columnsToChange = [
   // Teléfonos como INT: perdían el 0 inicial y los de 11 dígitos se desbordaban
   [Client, 'phone', phone, /CHAR/i],
   [Provider, 'phone', phone, /CHAR/i],
+  // Fechas sin hora: DATEONLY (DATE) evita que PostgreSQL devuelva T00:00:00.000Z
+  [Sale, 'date', { type: DataTypes.DATEONLY, allowNull: false }, /^DATE$/i],
+  [Payment, 'date', { type: DataTypes.DATEONLY, allowNull: false }, /^DATE$/i],
+  [Purchase, 'date', { type: DataTypes.DATEONLY, allowNull: false }, /^DATE$/i],
+  [ProviderPayment, 'date', { type: DataTypes.DATEONLY, allowNull: false }, /^DATE$/i],
 ];
 
 async function migrate() {

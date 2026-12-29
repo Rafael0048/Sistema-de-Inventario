@@ -243,9 +243,8 @@ class productsModels {
   static async getLot(productId) {
     try {
       const { Provider } = sequelize.models;
-      const whereCondition = {}
-      whereCondition.productId = productId
-      whereCondition.deleted = false
+      const whereCondition = { deleted: false }
+      if (productId) whereCondition.productId = productId
       const result = await Lot.findAll({
         include: [{
             model: Provider,
@@ -479,14 +478,37 @@ class productsModels {
     order: [['movementId', 'DESC']]
   });
 
+  const totalsInclude = [
+    {
+      model: User,
+      as: 'user',
+      attributes: [],
+      where: userWhere,
+      required: !!user
+    },
+    {
+      model: Lot,
+      as: 'lot',
+      attributes: [],
+      required: !!product,
+      include: [{
+        model: Product,
+        as: 'product',
+        attributes: [],
+        where: productWhere,
+        required: !!product
+      }]
+    }
+  ];
+
   const totals = await LotMovement.findAll({
     where: whereCondition,
-    include: includeConfig,
+    include: totalsInclude,
     attributes: [
       'movementType',
-      [sequelize.fn('SUM', sequelize.col('quantity')), 'totalQuantity']
+      [sequelize.fn('SUM', sequelize.col('LotMovement.quantity')), 'totalQuantity']
     ],
-    group: ['movementType'],
+    group: [sequelize.col('LotMovement.movementType')],
     raw: true
   });
 

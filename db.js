@@ -4,6 +4,8 @@ require('dotenv').config();
 
 // DECIMAL/NUMERIC llega como número (por defecto pg lo devuelve como texto)
 pg.types.setTypeParser(1700, (value) => (value === null ? null : parseFloat(value)));
+// DATE llega como texto 'YYYY-MM-DD' sin hora ni zona horaria
+pg.types.setTypeParser(1082, (value) => value);
 
 const dbUrl = process.env.DATABASE_URL || '';
 const isLocalUrl = /localhost|127\.0\.0\.1/.test(dbUrl);

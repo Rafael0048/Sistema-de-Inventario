@@ -47,7 +47,7 @@ const ProviderPayment = sequelize.define('ProviderPayment',{
         allowNull: false
     },
     date : {
-        type: DataTypes.DATE,
+        type: DataTypes.DATEONLY,
         allowNull: false
     },
     purchaseId : {
@@ -75,7 +75,7 @@ const Purchase = sequelize.define('Purchase',{
         allowNull: false
     },
     date : {
-        type: DataTypes.DATE,
+        type: DataTypes.DATEONLY,
         allowNull: false},
     supplierInvoiceNumber: { type: DataTypes.STRING(40), allowNull: true },
     supplierControlNumber: { type: DataTypes.STRING(40), allowNull: true },

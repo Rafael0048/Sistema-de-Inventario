@@ -45,7 +45,7 @@ const Sale = sequelize.define('Sale', {
     allowNull: true
   },
   date: {
-    type: DataTypes.DATE,
+    type: DataTypes.DATEONLY,
     allowNull: false
   },
   clientId: {
@@ -134,7 +134,7 @@ const Payment = sequelize.define('Payment', {
     allowNull: false
   },
   date: {
-    type: DataTypes.DATE,
+    type: DataTypes.DATEONLY,
     allowNull: false
   },
   // Tasa Bs/USD usada en el pago
